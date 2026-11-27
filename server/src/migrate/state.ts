@@ -15,6 +15,14 @@ export interface MigrationState {
   set(key: string, value: unknown, at: string): Promise<void>;
   /** The keys that start with the prefix, in order. */
   keys(prefix: string): Promise<string[]>;
+  /**
+   * Writes the value only when the key's stored time (the `at` it was written with) is `ifAt`;
+   * `ifAt` null: only when the key is absent. One statement, so of two writers that read the same
+   * row one wins. True when written. With `ifAt` given it only updates: a gone key stays gone.
+   */
+  setIf(key: string, value: unknown, at: string, ifAt: string | null): Promise<boolean>;
+  /** Removes the key only when its stored time is `ifAt`. True when removed. */
+  deleteIf(key: string, ifAt: string): Promise<boolean>;
   /** Removes the key; nothing when it is not there. */
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
@@ -40,6 +48,32 @@ export function createMigrationState(
         .values({ key, value: text, updated_at: at })
         .onConflict((oc) => oc.column("key").doUpdateSet({ value: text, updated_at: at }))
         .execute();
+    },
+    async setIf(key, value, at, ifAt) {
+      const text = jsonText(dialect, value);
+      if (ifAt === null) {
+        const inserted = await db
+          .insertInto("migration_state")
+          .values({ key, value: text, updated_at: at })
+          .onConflict((oc) => oc.column("key").doNothing())
+          .executeTakeFirst();
+        return (inserted.numInsertedOrUpdatedRows ?? 0n) > 0n;
+      }
+      const updated = await db
+        .updateTable("migration_state")
+        .set({ value: text, updated_at: at })
+        .where("key", "=", key)
+        .where("updated_at", "=", ifAt)
+        .executeTakeFirst();
+      return updated.numUpdatedRows > 0n;
+    },
+    async deleteIf(key, ifAt) {
+      const deleted = await db
+        .deleteFrom("migration_state")
+        .where("key", "=", key)
+        .where("updated_at", "=", ifAt)
+        .executeTakeFirst();
+      return deleted.numDeletedRows > 0n;
     },
     async keys(prefix) {
       // starts-with by range-free comparison: substr is exact where LIKE would read % and _

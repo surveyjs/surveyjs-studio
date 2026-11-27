@@ -32,7 +32,7 @@ const LEGACY_ENV = {
 
 describe("migrate:hosted arguments", () => {
   it("reads each command", () => {
-    for (const command of ["plan", "copy", "verify", "delta", "reconcile", "wipe"]) {
+    for (const command of ["plan", "copy", "verify", "delta", "reconcile", "wipe", "status"]) {
       expect(parseArgs([command])).toMatchObject({ kind: "run", command, full: false });
     }
   });
@@ -63,6 +63,7 @@ describe("migrate:hosted arguments", () => {
         "name",
         "--no-pending",
         "--even-if-used",
+        "--json",
       ]),
     ).toEqual({
       kind: "run",
@@ -79,6 +80,7 @@ describe("migrate:hosted arguments", () => {
       confirm: "name",
       noPending: true,
       evenIfUsed: true,
+      json: true,
     });
   });
 
@@ -537,6 +539,12 @@ FILES_PATH=${join(dir, "f")}
         command,
       ).toBe(2);
       expect(result.err, command).toContain("another source");
+      // The refused run is recorded, and its lock released.
+      expect(await getState(t.path, "lock"), command).toBeUndefined();
+      expect(await getState(t.path, `last:${command}`), command).toMatchObject({
+        exitCode: 2,
+        options: ["--target", t.envFile],
+      });
     }
   });
 
@@ -593,6 +601,122 @@ FILES_PATH=${join(dir, "f")}
         expect(result.err).toMatch(/final delta must start at least 5 minutes after the freeze/);
       }
     }
+  });
+
+  /** Every migration_state row of a target database. */
+  async function allState(path: string): Promise<unknown[]> {
+    const database = openDatabase({ dialect: "sqlite", path });
+    try {
+      return await database.db.selectFrom("migration_state").selectAll().orderBy("key").execute();
+    } finally {
+      await database.close();
+    }
+  }
+
+  it("status --json reports copy, marks, full verify, running and last runs", async () => {
+    const t = await targetFolder();
+    const now = new Date().toISOString();
+    const marks = {
+      takenAt: "2026-12-01T10:05:00.000Z",
+      sql: {
+        users: "2026-12-01T10:00:00.000Z",
+        surveys: "2026-12-01T10:00:00.000Z",
+        organizations: "2026-12-01T10:00:00.000Z",
+        organizationUsers: "2026-12-01T10:00:00.000Z",
+      },
+      tables: "2026-12-01T10:00:01.000Z",
+      blobs: "2026-12-01T10:00:02.000Z",
+    };
+    const lock = { command: "delta", host: "box", pid: 42, startedAt: now, renewedAt: now };
+    const lastCopy = {
+      startedAt: "2026-12-01T09:00:00.000Z",
+      endedAt: "2026-12-01T10:00:00.000Z",
+      exitCode: 0,
+      options: ["--target", "t.env"],
+    };
+    const lastVerify = { ...lastCopy, exitCode: 1, options: ["--full", "--target", "t.env"] };
+    await setState(t.path, {
+      "copy:complete": { at: "2026-12-01T10:00:00.000Z" },
+      marks,
+      "verify:full": { at: "2026-12-01T11:00:00.000Z", marks, sample: false },
+      lock,
+      "last:copy": lastCopy,
+      "last:verify": lastVerify,
+    });
+    const before = await allState(t.path);
+    const result = capture();
+    expect(await run(["status", "--json", "--target", t.envFile], result.io, { env: {} })).toBe(0);
+    expect(JSON.parse(result.out)).toEqual({
+      copyComplete: { at: "2026-12-01T10:00:00.000Z" },
+      marks: {
+        tables: "2026-12-01T10:00:01.000Z",
+        blobs: "2026-12-01T10:00:02.000Z",
+        takenAt: "2026-12-01T10:05:00.000Z",
+      },
+      fullVerify: { at: "2026-12-01T11:00:00.000Z" },
+      running: lock,
+      stale: false,
+      last: { copy: lastCopy, verify: lastVerify },
+    });
+    // status reads the target, takes no lock and needs no source.
+    expect(await allState(t.path)).toEqual(before);
+
+    const text = capture();
+    expect(await run(["status", "--target", t.envFile], text.io, { env: {} })).toBe(0);
+    expect(text.out).toContain("Copy finished: 2026-12-01T10:00:00.000Z");
+    expect(text.out).toContain("tables 2026-12-01T10:00:01.000Z");
+    expect(text.out).toContain("Last green full verify: 2026-12-01T11:00:00.000Z");
+    expect(text.out).toContain("Running: delta on box (pid 42)");
+    expect(text.out).toMatch(/Last verify: exit 1, .*--full --target t\.env/);
+    expect(text.out).not.toContain("Source:");
+
+    // A target with none of it.
+    const empty = capture();
+    const fresh = await targetFolder();
+    expect(await run(["status", "--target", fresh.envFile], empty.io, { env: {} })).toBe(0);
+    expect(empty.out).toContain("Copy finished: no");
+    expect(empty.out).toContain("Running: nothing");
+  });
+
+  it("status without --target exits 2", async () => {
+    const result = capture();
+    expect(await run(["status"], result.io, { env: {} })).toBe(2);
+    expect(result.err).toContain("status needs --target");
+    expect(result.out).not.toContain("scratch");
+    // Nor creates a SQLite file that is not there.
+    const dir = folder();
+    const envFile = join(dir, "target.env");
+    const path = join(dir, "none.db");
+    writeFileSync(
+      envFile,
+      `STORAGE_PROVIDER=sqlite\nSQLITE_PATH=${path}\nFILE_STORE=local\nFILES_PATH=${join(dir, "files")}\n`,
+    );
+    const missing = capture();
+    expect(await run(["status", "--target", envFile], missing.io, { env: {} })).toBe(2);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("delta refuses (exit 2) while another delta holds the lock, and writes nothing", async () => {
+    const t = await targetFolder();
+    const now = new Date().toISOString();
+    await setState(t.path, {
+      sample: null,
+      "copy:complete": { at: "2026-01-01T00:00:00.000Z" },
+      source: sourceFingerprint(legacyOf(LEGACY_ENV)),
+      lock: { command: "delta", host: "box", pid: 42, startedAt: now, renewedAt: now },
+    });
+    const before = await allState(t.path);
+    const result = capture();
+    expect(
+      await run(["delta", "--target", t.envFile], result.io, {
+        env: LEGACY_ENV,
+        openSource: untouchable,
+      }),
+    ).toBe(2);
+    expect(result.err).toMatch(/Refused: another migrate-hosted delta holds the run lock/);
+    expect(result.err).toContain("box (pid 42");
+    expect(result.err).not.toContain("the source was read");
+    expect(await allState(t.path)).toEqual(before);
   });
 
   it("wipe refuses a target that names no database, and an empty --confirm", async () => {

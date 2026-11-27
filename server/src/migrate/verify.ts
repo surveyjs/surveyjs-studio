@@ -126,7 +126,7 @@ export interface VerifySourceReads {
  * covered a sample only. A full verify removes it when it starts and writes it when it ends
  * green (pending items allowed), so the incremental verify never builds on a red one.
  */
-const FULL_VERIFY = "verify:full";
+export const FULL_VERIFY = "verify:full";
 /** The event the old app writes after deleting a survey (best effort, as the delete-all's). */
 const SURVEY_DELETE_EVENT = "SURVEY_DELETE";
 interface FullVerifyState {

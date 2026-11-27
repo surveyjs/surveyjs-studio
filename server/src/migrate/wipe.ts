@@ -114,7 +114,12 @@ async function localKeys(root: string): Promise<string[]> {
 export async function wipeTarget(
   database: SqlDatabase,
   bytes: ByteStore,
-  options: { localRoot: string | null; evenIfUsed?: boolean },
+  options: {
+    localRoot: string | null;
+    evenIfUsed?: boolean;
+    /** Runs once every check passed, before the first delete (the command's run lock). */
+    beforeDelete?: () => Promise<void>;
+  },
 ): Promise<WipeResult> {
   const known = new Set<string>([...TABLES, "schema_migrations"]);
   const present = new Set(await tableNames(database));
@@ -142,6 +147,7 @@ export async function wipeTarget(
     }
   }
 
+  await options.beforeDelete?.();
   const { db } = database;
   const named = await db.selectFrom("files").select(["id", "survey_id"]).execute();
   const keys = named.map((row) => `${row.survey_id ?? "uploads"}/${row.id}`);

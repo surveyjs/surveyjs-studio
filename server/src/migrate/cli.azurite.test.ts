@@ -13,6 +13,7 @@ import { openDatabase, type DatabaseTarget } from "../sql/database.js";
 import { scratchPostgres, scratchSqlite } from "../sql/scratch-databases.js";
 import { run as runDispatcher } from "../cli/surveyjs-studio.js";
 import { run } from "./cli.js";
+import type { MigrateStatus } from "./lock.js";
 
 // Runs in the `providers-azurite` Vitest project: the command line end to end against the local
 // replica, into SQLite and (with DATABASE_URL set, `pnpm postgres:up`) into PostgreSQL. As the
@@ -263,6 +264,72 @@ describe("migrate:hosted against the local replica", () => {
       expect(strict.out).toMatch(/verify --full: FAILED, 0 differences, [1-9]\d* pending/);
     } finally {
       await table.deleteEntity("*", rowId).catch(() => undefined);
+      await t.drop();
+    }
+  });
+
+  /** `status --json` of a target. */
+  async function statusOf(envFile: string): Promise<MigrateStatus> {
+    const result = capture();
+    expect(await cli(["status", "--json", "--target", envFile], result.io)).toBe(0);
+    return JSON.parse(result.out) as MigrateStatus;
+  }
+
+  it("copy then verify --full record last:copy and last:verify with exit codes, and leave no lock", async () => {
+    const t = sqliteTarget();
+    try {
+      const startedBefore = new Date().toISOString();
+      expect(await cli(["copy", "--target", t.envFile], capture().io)).toBe(0);
+      expect(await cli(["verify", "--full", "--target", t.envFile], capture().io)).toBe(0);
+      const status = await statusOf(t.envFile);
+      expect(status.running).toBeNull();
+      expect(status.stale).toBe(false);
+      expect(status.copyComplete).not.toBeNull();
+      expect(status.marks).not.toBeNull();
+      expect(status.fullVerify).not.toBeNull();
+      expect(status.last.copy).toMatchObject({ exitCode: 0, options: ["--target", t.envFile] });
+      expect(status.last.verify).toMatchObject({
+        exitCode: 0,
+        options: ["--full", "--target", t.envFile],
+      });
+      const copy = status.last.copy!;
+      expect(copy.startedAt >= startedBefore).toBe(true);
+      expect(copy.endedAt >= copy.startedAt).toBe(true);
+      expect(status.last.verify!.startedAt >= copy.endedAt).toBe(true);
+      expect(status.last.delta).toBeUndefined();
+    } finally {
+      await t.drop();
+    }
+  });
+
+  it("a failed verify records exit 1 and releases the lock", async () => {
+    const t = sqliteTarget();
+    try {
+      expect(await cli(["copy", "--target", t.envFile], capture().io)).toBe(0);
+      const database = openDatabase(t.target);
+      try {
+        const survey = await database.db
+          .selectFrom("surveys")
+          .select("id")
+          .orderBy("id")
+          .executeTakeFirstOrThrow();
+        await database.db
+          .updateTable("surveys")
+          .set({ name: "renamed in the target" })
+          .where("id", "=", survey.id)
+          .execute();
+      } finally {
+        await database.close();
+      }
+      const failed = capture();
+      expect(await cli(["verify", "--full", "--target", t.envFile], failed.io)).toBe(1);
+      expect(failed.out).toContain("verify --full: FAILED");
+      const status = await statusOf(t.envFile);
+      expect(status.running).toBeNull();
+      expect(status.fullVerify).toBeNull();
+      expect(status.last.verify).toMatchObject({ exitCode: 1 });
+      expect(status.last.copy).toMatchObject({ exitCode: 0 });
+    } finally {
       await t.drop();
     }
   });

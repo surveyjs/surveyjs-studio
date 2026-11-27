@@ -2,7 +2,7 @@
  * `migrate:hosted <command>`: the hosted migration tool's command line (design, Decisions). The
  * source (the legacy stores) is only read; the target is Studio's own database and file store.
  *
- *   plan | copy | verify | delta | reconcile | wipe
+ *   plan | copy | verify | delta | reconcile | wipe | status
  *
  * Output is counts and ids, never content (rule 6): the summary on stdout, the full report (ids
  * and counts) where `--report` points, the inspection dump (full records) where `--dump` points.
@@ -31,6 +31,15 @@ import { runCopy } from "./copy.js";
 import { runDelta } from "./delta.js";
 import { openDumpWriter, type DumpWriter } from "./dump.js";
 import { createReport, type Report } from "./map/report.js";
+import {
+  acquireLock,
+  LOCK_STALE_MS,
+  readMigrateStatus,
+  recordLastRun,
+  type LastRun,
+  type LockHandle,
+  type MigrateStatus,
+} from "./lock.js";
 import { changeTimeCheck, MARKS_MARGIN_MS, type HighWaterMarks } from "./marks.js";
 import { runPlan } from "./plan.js";
 import { runReconcile } from "./reconcile.js";
@@ -40,7 +49,7 @@ import { openLegacySource, type LegacySource } from "./source/index.js";
 import { probeLegacySource, probeResultsAccount } from "./source/probe.js";
 import type { ListingShareReader } from "./source/shares.js";
 import type { ChangeTimeDefaults } from "./source/sql.js";
-import { Refused } from "./state.js";
+import { createMigrationState, Refused, type MigrationState } from "./state.js";
 import { openMigrationTarget } from "./target.js";
 import { runVerify } from "./verify.js";
 import { WipeRefused, wipeTarget } from "./wipe.js";
@@ -61,6 +70,8 @@ Commands:
   delta       Copy what changed in the source since the last copy or delta
   reconcile   Remove from the target what the source deleted, and re-map changed surveys
   wipe        Empty the target: every table but schema_migrations and every stored file
+  status      Show whether a copy finished, the marks, the last full verify that passed, a
+              command still running, and each command's last run; reads only the target
 
 Options:
   --source <env file>   The legacy stores: LEGACY_SQL_CONNECTION_STRING,
@@ -70,9 +81,9 @@ Options:
                         environment
   --target <env file>   The target: STORAGE_PROVIDER (sqlite or postgres), SQLITE_PATH or
                         DATABASE_URL, FILE_STORE, FILES_PATH or S3_*; the environment is not
-                        used. Needed by verify, delta, reconcile and wipe. copy without it uses a
-                        scratch SQLite database and files folder in a new temporary
-                        folder, which is printed and left in place
+                        used. Needed by verify, delta, reconcile, wipe and status. copy
+                        without it uses a scratch SQLite database and files folder in a new
+                        temporary folder, which is printed and left in place
   --sample <share>      Only a share (0 to 1) of the accounts, chosen by a hash of the account id,
                         with their projects (plan, copy, verify, delta, reconcile)
   --include <file>      Accounts always in the sample: a file of account ids (one per line)
@@ -90,19 +101,25 @@ Options:
                         file's name); wipe refuses without it and without --target
   --even-if-used        wipe: wipe a target that shows use (somebody signed in, or a sign-in
                         other than the migrated one); wipe refuses such a target without it
+  --json                status: print it as JSON
   --help                Show this text
 
-Every command but wipe prints the source it opened (server, database and account names) and
-first checks that every store it reads answers, and that the results account holds response
-tables and, of a remote source, is not the surveys account; it refuses (exit 2) a source that
-fails a check. copy records the source in the target; verify, delta and reconcile refuse
+Every command but wipe and status prints the source it opened (server, database and account
+names) and first checks that every store it reads answers, and that the results account holds
+response tables and, of a remote source, is not the surveys account; it refuses (exit 2) a source
+that fails a check. copy records the source in the target; verify, delta and reconcile refuse
 (exit 2) another source, and a --sample or --include other than the copy's; delta and reconcile
 refuse a target whose copy has not finished. The report and the progress lines give each
 phase's duration.
 
+copy, delta, reconcile, verify and wipe hold the target's run lock while they run: a second of
+them on the same target refuses (exit 2) while the first runs, and takes over a lock not renewed
+for ${LOCK_STALE_MS / 60_000} minutes (that run stopped). copy, delta, reconcile and verify record
+their last run (start, end, exit code, arguments) in the target; status shows it.
+
 Exit codes: 0 done or green, 1 failed or differences found, 2 usage error or refused`;
 
-const COMMANDS = ["plan", "copy", "verify", "delta", "reconcile", "wipe"] as const;
+const COMMANDS = ["plan", "copy", "verify", "delta", "reconcile", "wipe", "status"] as const;
 export type Command = (typeof COMMANDS)[number];
 
 const OPTIONS = [
@@ -133,6 +150,7 @@ export type ParsedArgs =
       confirm: string | null;
       noPending: boolean;
       evenIfUsed: boolean;
+      json: boolean;
     }
   | { kind: "help" }
   | { kind: "usage-error"; message: string };
@@ -152,7 +170,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   const at = commandIndex(argv);
   const parsed = parseFlags(
     argv.filter((_, i) => i !== at),
-    { options: OPTIONS, switches: ["--full", "--no-pending", "--even-if-used"] },
+    { options: OPTIONS, switches: ["--full", "--no-pending", "--even-if-used", "--json"] },
   );
   if (parsed.kind !== "run") return parsed;
   const command = argv[at];
@@ -198,6 +216,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     confirm: value("--confirm"),
     noPending: parsed.switches.has("--no-pending"),
     evenIfUsed: parsed.switches.has("--even-if-used"),
+    json: parsed.switches.has("--json"),
   };
 }
 
@@ -282,11 +301,110 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+const lastLine = (command: string, run: LastRun | undefined): string =>
+  `Last ${command}: ` +
+  (run === undefined
+    ? "never"
+    : `exit ${run.exitCode}, ${run.startedAt} to ${run.endedAt}` +
+      (run.options.length > 0 ? `, ${run.options.join(" ")}` : ""));
+
+/** `status` for a person. */
+function statusText(status: MigrateStatus): string {
+  const { marks, running } = status;
+  return (
+    [
+      `Copy finished: ${status.copyComplete?.at ?? "no"}`,
+      `Marks: ${marks ? `tables ${marks.tables}, blobs ${marks.blobs} (taken ${marks.takenAt})` : "none"}`,
+      `Last green full verify: ${status.fullVerify?.at ?? "none"}`,
+      "Running: " +
+        (running === null
+          ? "nothing"
+          : `${running.command} on ${running.host} (pid ${running.pid}), ` +
+            `started ${running.startedAt}, renewed ${running.renewedAt}` +
+            (status.stale
+              ? `; stale: not renewed for ${LOCK_STALE_MS / 60_000} minutes, that run ` +
+                "stopped and the next run takes the lock over"
+              : "")),
+      lastLine("copy", status.last.copy),
+      lastLine("delta", status.last.delta),
+      lastLine("reconcile", status.last.reconcile),
+      lastLine("verify", status.last.verify),
+    ].join("\n") + "\n"
+  );
+}
+
+/** What outlives the command's own run: its run lock, and how the target closes after it. */
+interface RunSession {
+  state: MigrationState | null;
+  lock: LockHandle | null;
+  /** The command whose last run is recorded when it ends; null: none (wipe empties the table). */
+  record: Command | null;
+  /** Closes the target's database (after verify, the target providers' close, which closes it). */
+  close: (() => Promise<void>) | null;
+}
+
+/** The arguments but the command: what a last run records as its options. */
+function runOptions(argv: readonly string[]): string[] {
+  const at = commandIndex(argv);
+  return argv.filter((arg, i) => i !== at && arg !== "--");
+}
+
+/**
+ * Records the last run and releases the run lock: after the command, before the target's
+ * database closes. A failure here is a warning; the command's exit code stands.
+ */
+async function endRun(
+  session: RunSession,
+  argv: readonly string[],
+  code: number,
+  io: CliIo,
+): Promise<void> {
+  const { state, lock } = session;
+  if (state === null || lock === null) return;
+  if (session.record !== null) {
+    try {
+      await recordLastRun(state, session.record, {
+        startedAt: lock.startedAt,
+        endedAt: new Date().toISOString(),
+        exitCode: code,
+        options: runOptions(argv),
+      });
+    } catch (error) {
+      io.err(`warning: the run was not recorded: ${safeErrorText(error)}\n`);
+    }
+  }
+  try {
+    await lock.release();
+  } catch (error) {
+    io.err(
+      `warning: the run lock was not released (the next run takes it over after ` +
+        `${LOCK_STALE_MS / 60_000} minutes): ${safeErrorText(error)}\n`,
+    );
+  }
+}
+
 /** Runs the command. Returns the exit code; never throws. */
 export async function run(
   argv: readonly string[],
   io: CliIo,
   deps: MigrateDeps = {},
+): Promise<number> {
+  const session: RunSession = { state: null, lock: null, record: null, close: null };
+  let code = 1;
+  try {
+    code = await runCommand(argv, io, deps, session);
+    return code;
+  } finally {
+    await endRun(session, argv, code, io);
+    await session.close?.().catch(() => undefined);
+  }
+}
+
+async function runCommand(
+  argv: readonly string[],
+  io: CliIo,
+  deps: MigrateDeps,
+  session: RunSession,
 ): Promise<number> {
   const args = parseArgs(argv.includes("--help") ? ["--help"] : argv);
   if (args.kind === "help") {
@@ -311,6 +429,9 @@ export async function run(
         "wipe needs --confirm <target name> (the database name or the SQLite file name).",
       );
     }
+  }
+  if (command === "status" && args.target === null) {
+    return usage("status needs --target: it reads what the migration recorded in a target.");
   }
   if (
     args.target === null &&
@@ -337,7 +458,7 @@ export async function run(
   }
   let legacy: LegacyConfig | null = null;
   let fingerprint: SourceFingerprint | undefined;
-  if (command !== "wipe") {
+  if (command !== "wipe" && command !== "status") {
     let env: CliEnv = deps.env ?? process.env;
     if (args.source !== null) {
       // The file's settings, and only those: in the hosted image the app's own (read-write)
@@ -377,7 +498,6 @@ export async function run(
   let opened: OpenedTarget | null = null;
   let source: LegacySource | null = null;
   let dump: DumpWriter | null = null;
-  let databaseClosed = false;
   let changeTimes: ChangeTimeDefaults | null = null;
   try {
     // The source first: a source that does not answer is refused before the target is opened
@@ -423,6 +543,29 @@ export async function run(
             "it is left in place, delete the folder when done.\n",
         );
       }
+      const { database } = opened;
+      session.close = () => database.close();
+    }
+
+    /** Takes the target's run lock for the command (refused while another run holds it). */
+    const lockTarget = async (database: SqlDatabase): Promise<void> => {
+      const state = createMigrationState(database.db, database.dialect);
+      session.lock = await acquireLock(state, command, {
+        warn: (line) => io.err(`warning: ${line}\n`),
+      });
+      session.state = state;
+    };
+
+    if (command === "status") {
+      const target = opened!;
+      if (target.missing) {
+        return usage(`Refused: the target database ${target.name} does not exist.`);
+      }
+      const status = await readMigrateStatus(
+        createMigrationState(target.database.db, target.database.dialect),
+      );
+      io.out(args.json ? `${JSON.stringify(status, null, 2)}\n` : statusText(status));
+      return 0;
     }
 
     if (command === "wipe") {
@@ -445,6 +588,8 @@ export async function run(
       const result = await wipeTarget(target.database, target.bytes, {
         localRoot: target.localRoot,
         evenIfUsed: args.evenIfUsed,
+        // Its checks passed: the lock is taken before the first delete (and goes with the table).
+        beforeDelete: () => lockTarget(target.database),
       });
       io.out(
         `Wiped ${target.name}: ${result.rows} rows in ${result.tables} tables, ` +
@@ -457,7 +602,11 @@ export async function run(
       return 0;
     }
 
-    if (opened !== null) await migrate(opened.database);
+    if (opened !== null) {
+      await migrate(opened.database);
+      await lockTarget(opened.database);
+      session.record = command;
+    }
     if (source === null) throw new Error("unreachable: no source");
 
     let sample: SampleSet | undefined;
@@ -529,8 +678,10 @@ export async function run(
         bytes: opened!.bytes,
         localAccounts: true,
       });
+      // Closes the target's database too: after the last run is recorded and the lock released.
+      session.close = () => targetProviders.close();
       try {
-        // Read now: the providers' close below closes the target's database.
+        // The marks this verify compares as of (the --no-pending note names them).
         verifiedMarks = await target.state.get<HighWaterMarks>("marks");
         ({ ok } = await (deps.verify ?? runVerify)(
           source,
@@ -549,9 +700,6 @@ export async function run(
         ));
       } finally {
         await sourceProviders.close().catch(() => undefined);
-        // Closes the target's database too.
-        await targetProviders.close().catch(() => undefined);
-        databaseClosed = true;
       }
     }
 
@@ -601,7 +749,6 @@ export async function run(
   } finally {
     await dump?.close().catch(() => undefined);
     await source?.close().catch(() => undefined);
-    if (opened !== null && !databaseClosed) await opened.database.close().catch(() => undefined);
   }
 }
 
