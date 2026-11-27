@@ -608,6 +608,15 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
 > is frozen with its existing `READ_ONLY` mode (plan.md Step 14: the banner on the list and the run page, the
 > read-only editor) and the old service is stopped. The new server is not live until the switch, so no new maintenance
 > states are built, and `production` needs no new code for the window.
+>
+> **Changed 2026-11-27 (as built, [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md#changed-2026-11-27)).** The
+> operator runs `pnpm cutover` from their own machine, the migration commands on the new server through a command
+> prefix (`ssh`), or `surveyjs-studio cutover` on the server as the fallback. The integrity checks are plain HTTP
+> (not `smoke`, which needs the old service, nor browser checks). The preflight reads a new read-only
+> `migrate-hosted status` and refuses without a finished copy and a passed `verify --full`; `migrate-hosted` holds a
+> run lock, so `--resume` waits for a command left running on the server. The legacy resource list is private,
+> written by `pnpm inspect:legacy --resources`. Deploys roll back by the older-versions marks and
+> `surveyjs-studio status --can-start` ([ADR 0024](docs/adr/0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations)).
 
 **Goal:** the operator has one scripted path through the window, with a go or no-go on evidence, and a deploy on the new server can roll back once its database has migrations.
 
@@ -619,32 +628,35 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
 **Build**
 
 - **`pnpm cutover`,** a guided script run against the new server through its test host names. Each step asks for confirmation and appends to a cutover record, which stays private (rule 6); `--resume` continues from the record's last step:
-  1. preflight: the target is ready (migrations applied, Studio and the bridge healthy), `demoapi.surveyjs.io` answers a forwarded path, and the last daily `delta` and its time are shown;
-  2. the freeze: today's Studio reports `readOnly` in `/config`, and the old service no longer answers. People make both changes; the script checks them;
+  1. preflight: the target is ready (migrations applied, Studio and the bridge healthy), `demoapi.surveyjs.io` answers a forwarded path, and the last daily `delta` and its time are shown (from `migrate-hosted status`); refused without a finished copy and a passed `verify --full` since; a warning with a typed `continue` when the last delta is older than 26 hours;
+  2. the freeze: today's Studio reports `readOnly` in `/config`, and the old service no longer answers. People make both changes; the script checks them, records the freeze time and waits the marks' margin (5 minutes);
   3. `delta` and `reconcile`;
-  4. `verify`;
-  5. the integrity checks: `smoke` with the test account, and a fixed set of user-story checks on the test host names;
-  6. go or no-go: the evidence, then the next manual step. Go: switch both DNS records. No-go: start the old service and turn `READ_ONLY` off; the legacy stores were only read.
+  4. `verify --no-pending`;
+  5. the integrity checks, plain HTTP on the test host names: with the test account's API token, its surveys, results and a write cycle on a test survey deleted afterwards; the bridge with its migrated access key; the public run page and public results (planned as `smoke` and user-story checks, but `smoke` compares the old service with the bridge, and the old service is stopped by then);
+  6. go or no-go: the evidence, then the next manual step. Go: take a full database backup on the new server, then switch both DNS records. No-go: start the old service and turn `READ_ONLY` off; the legacy stores were only read.
 
-- **Rollback of a deploy on the new server.** Today a deploy rolls back by image tag because the app has no database migrations ([Setting up a Hetzner server › Update, roll back, status](docs/operations/hetzner-server-setup.md#6-update-roll-back-status)). On the new server it has. The step decides how a deploy and its rollback treat an image whose migrations ran (for example: migrations are only ever additive, so the previous image still runs), with the backup before each deploy ([ADR 0033](docs/adr/0033-hosted-target-stores.md)), and documents it.
+- **The run lock and `migrate-hosted status`:** `copy`, `delta`, `reconcile`, `verify` and `wipe` hold a lease in the target while they run, so a command left running on the server after a dropped connection refuses a second one and is waited for on `--resume`; `migrate-hosted status` shows the copy, the marks, the last full verify, a running command and each command's last run ([Hosted migration](docs/operations/hosted-migration.md#the-run-lock)).
 
-- **`docs/operations/legacy-azure-resources.md`:** every legacy resource the cutover leaves unused, for the SurveyJS team to remove when it chooses:
+- **Rollback of a deploy on the new server.** Today a deploy rolls back by image tag because the app has no database migrations ([Setting up a Hetzner server › Update, roll back, status](docs/operations/hetzner-server-setup.md#6-update-roll-back-status)). On the new server it has. The step decides how a deploy and its rollback treat an image whose migrations ran (for example: migrations are only ever additive, so the previous image still runs), with the backup before each deploy ([ADR 0033](docs/adr/0033-hosted-target-stores.md)), and documents it. Decided: each migration after 0012 is marked `older-versions: run` or `refuse`; a deploy goes back to the previous image when that image's `surveyjs-studio status --can-start` exits 0, and restores the pre-deploy backup when it would refuse ([ADR 0024](docs/adr/0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations), [Hosted cutover](docs/operations/hosted-cutover.md#rolling-back-a-deploy-on-the-new-server)). The new server's deploy scripts apply it privately.
+
+- **The legacy resource list:** every legacy resource the cutover leaves unused, for the SurveyJS team to remove when it chooses:
   - each storage account with its tables, blob containers and file shares;
-  - the My Surveys tables in the site database (`Surveys`, `Organizations`, `OrganizationUsers`), with `Users` marked as staying.
+  - the My Surveys tables in the site database, with the site's user table marked as staying.
 
-  `pnpm inspect:legacy --stats` produces the list of per-survey tables.
+  It names production resources, so it is private, not a page of this repository: `pnpm inspect:legacy --resources --out <file>` lists them read-only into a file outside the repository, for the private legacy documentation. Resources the migration's credentials cannot reach are added by hand ([Hosted cutover](docs/operations/hosted-cutover.md#the-legacy-resource-list)).
 
 **Tests**
 
 - **Back-end unit:** the cutover state machine (each step's preconditions, `--resume`, a no-go from each state).
 - **Back-end e2e:** `pnpm cutover` from the replica to a local target, with a read-only Studio and a stopped stand-in for the old service: go; and a no-go at `verify` after a row changed in the target, with nothing written to the replica.
 
-**Documentation:** `docs/operations/hosted-cutover.md` (the script, every prompt, the record, no-go), `docs/demo/hosted-10.md`.
+**Documentation:** [`docs/operations/hosted-cutover.md`](docs/operations/hosted-cutover.md) (the script, every prompt, the record, no-go, the rollback rule), [`docs/operations/hosted-migration.md`](docs/operations/hosted-migration.md) (`status`, the run lock), [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md) and [ADR 0024](docs/adr/0024-kysely-and-plain-sql-migrations.md) changed 2026-11-27, [`docs/demo/hosted-10.md`](docs/demo/hosted-10.md).
 
 **Demo checklist**
 
 1. Locally, `pnpm cutover` from the replica to a target with a read-only Studio: every step green, then go.
 2. Again with a row changed in the target before `verify`: no-go at `verify`, and the replica was not written.
+3. `surveyjs-studio cutover` inside a locally built hosted image (the fallback) reaches step 1 green.
 
 ---
 

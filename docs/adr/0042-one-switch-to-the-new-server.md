@@ -2,7 +2,8 @@
 
 Status: Accepted (2026-11-24, the product owner's sequence). Changes [ADR 0041](0041-taking-over-the-legacy-api-host.md)
 points 1, 2 and 7: there is no early switch of `api.surveyjs.io`. Keeps the rest of ADR 0041 (metrics, the caller log,
-the replay, `smoke`, the upload deadline, the legacy-file cap).
+the replay, `smoke`, the upload deadline, the legacy-file cap). Changed 2026-11-27: the window's script, its
+integrity checks, the resource list and the rollback of deploys (hosted Step 10); see the end.
 
 ## Context
 
@@ -98,3 +99,36 @@ starts after the same month.
   records them; rollback by image tag on a database with migrations is still settled there.
 - **Step 11** is the test migration and the load test, not a rehearsal on a staging copy.
 - **The SurveyJS team** builds `demoapi.surveyjs.io`, stops the old service in the window, and switches both records.
+
+## Changed 2026-11-27
+
+Hosted Step 10 (the cutover kit) built the window's script and settled what the Consequences left to it. The operator's
+page is [Hosted cutover](../operations/hosted-cutover.md).
+
+- **Point 5, the window, is one guided script:** `pnpm cutover` (`surveyjs-studio cutover` in the hosted image) runs
+  six steps: preflight, freeze, `delta` and `reconcile`, `verify --no-pending`, the integrity checks, then go or no-go.
+  Each step is confirmed by the operator and appended to a record kept outside the repository (plan-hosted rule 6);
+  no-go is offered at every step, and `--resume` continues a stopped run. The operator runs it from their own machine,
+  the migration commands running on the new server through a command prefix (`ssh`); the same script on the server is
+  the fallback.
+- **The freeze is checked, not made.** People turn on `READ_ONLY` and stop the old service; the script checks today's
+  Studio's `/config` and that the old service no longer answers, records the freeze time, and starts the final `delta`
+  no sooner than the marks' margin (5 minutes) after it.
+- **The preflight refuses** a target whose copy has not finished or that has no passed `verify --full` since, so a
+  window cannot be started that its own `verify` would refuse after the old service has stopped. For a command left
+  running on the server after a dropped connection, the migration tool gained a run lock and `migrate-hosted status`
+  ([ADR 0044](0044-the-hosted-migration-tool.md)'s guide): `--resume` waits for it, then runs the step again.
+- **The integrity checks are plain HTTP** on the test host names: with the test account's API token, its surveys and
+  results and a write cycle on a test survey that is deleted again; the bridge with the account's migrated access key;
+  the public run page and public results. Not `smoke` and browser user-story checks, as planned: `smoke` compares the
+  old service with the bridge, and the old service is stopped by then; the hosted sign-in goes through the site.
+- **Go** names a full database backup on the new server before both DNS records switch. The script changes no DNS.
+- **The rollback of a deploy on a database with migrations** ([Consequences](#consequences), Step 10) is settled in
+  [ADR 0024, changed 2026-11-27](0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations):
+  a deploy goes back to the previous image when that image's `surveyjs-studio status --can-start` says it starts on the
+  database, and restores the pre-deploy backup when it would refuse. The new server's deploy scripts apply it; they stay
+  private (point 2).
+- **The legacy resource list** (point 6) names production resources, so it is not a public page as planned:
+  `pnpm inspect:legacy --resources` writes it, read-only, to a private file outside the repository, and it lives in
+  the private legacy documentation. Removing the resources stays the SurveyJS team's decision.
+- **The window's length** is what the daily runs measure, not a fixed target (spec-hosted › Cutover point 5).

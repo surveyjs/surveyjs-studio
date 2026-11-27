@@ -493,13 +493,18 @@ repository knows them. Never run it on a real instance.
 `demo-sqlite.env` names a relative path: `pnpm --filter @surveyjs-studio/server exec node --env-file=demo-sqlite.env --import tsx src/cli/db.ts status`.)
 
 A database that a newer version migrated stops the server at start-up with "The database has migration NNNN-…, which
-this version of SurveyJS Studio does not know: a newer version migrated it. Run that version or a newer one." With
-`READ_ONLY=true` the server never migrates, and a pending migration stops it with a message naming `pnpm db:migrate`.
+this version of SurveyJS Studio does not know: a newer version migrated it. Run that version or a newer one.", unless
+every migration it does not know is marked `-- older-versions: run`: then it starts and logs a warning naming them
+([ADR 0024, changed 2026-11-27](adr/0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations)).
+`pnpm db:status --can-start` answers which, with exit 0 or 1. With `READ_ONLY=true` the server never migrates, and a
+pending migration stops it with a message naming `pnpm db:migrate`.
 
 Migrations live in `server/sql/sqlite/` and `server/sql/postgres/`: plain SQL, `NNNN-name.sql`, the same numbers and
 names in both, each statement ending with a `;` at the end of a line ([ADR 0024](adr/0024-kysely-and-plain-sql-migrations.md)).
 A schema change adds one file to each folder and updates `server/src/sql/schema.ts`; an applied migration is never
-edited.
+edited. Each migration after 0012 says in its top comment block whether older versions still run on it:
+`-- older-versions: run` when it is additive only (new tables, new nullable or defaulted columns, new indexes), otherwise
+`-- older-versions: refuse`; `server/src/sql/migrations.test.ts` fails without the line.
 
 ### Password sign-in
 

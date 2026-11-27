@@ -278,12 +278,15 @@ The rules are [ADR 0022](docs/adr/0022-users-from-sign-in.md), which supersedes 
 4. **Rollback inside the window:** switch the configuration back. The legacy stores were only read.
 
    After writes reopen, there is **no reverse sync**. Problems are fixed forward. The legacy stores are no longer written, and they stay as they are until the SurveyJS team removes them.
-   - The runbook lists every resource to remove (`docs/operations/legacy-azure-resources.md`):
+   - The runbook lists every resource to remove:
      - the storage accounts, tables, blob containers and file shares;
      - the My Surveys tables in the site database.
+
+     **Changed 2026-11-27 by [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md#changed-2026-11-27):** the list names production resources, so it is private: `pnpm inspect:legacy --resources` writes it to a file outside the repository ([Hosted cutover](docs/operations/hosted-cutover.md#the-legacy-resource-list)).
+
    - Removing them is the SurveyJS team's decision and action (decided 2026-10-19).
 
-5. **Window length:** the rehearsal measures it. The target is under one hour.
+5. **Window length:** the rehearsal measures it. The target is under one hour. **Changed 2026-11-27 by [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md#changed-2026-11-27):** the length is what the measurement finds (the daily `delta`, `reconcile` and `verify` runs before the window, [Timing the window](docs/operations/hosted-migration.md#timing-the-window)), not a fixed target.
 
 ### Retirement (H28, H29)
 
@@ -343,7 +346,7 @@ The rules of `spec.md` › Testing Decisions apply: test through public seams, a
 3. **Legacy deleted-result copies** are migrated and purged 30 days after the cutover. No new copies are made.
 4. **Hosting:** most likely Hetzner, in Europe or the USA. Step 1 chooses the region and the stores.
 5. **Legacy resources** are not deleted by this project. The runbook lists them, and the SurveyJS team removes them.
-6. **Notice:** one to two weeks. The window target stays under one hour, measured by the rehearsal.
+6. **Notice:** one to two weeks. The window target stays under one hour, measured by the rehearsal. (**Changed 2026-11-27:** measured, not a fixed target; see Cutover point 5.)
 
 ## Further Notes
 
