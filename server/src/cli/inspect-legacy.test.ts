@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { formatSurveyTable, parseArgs, run } from "./inspect-legacy.js";
 import type { SurveyRecord } from "../domain/types.js";
 
@@ -356,5 +360,139 @@ describe("run --stats (measure seam)", () => {
     expect(out.join("")).toBe("");
     expect(err.join("")).toMatch(/^Error: /);
     expect(err.join("")).not.toContain("Secret");
+  });
+});
+
+describe("parseArgs --resources", () => {
+  it("accepts --resources with --out and --env-file", () => {
+    expect(parseArgs(["--resources", "--out", "list.md", "--env-file", "x.env"])).toEqual({
+      kind: "resources",
+      out: "list.md",
+      envFile: "x.env",
+    });
+  });
+  it("requires --out", () => {
+    expect(parseArgs(["--resources"])).toMatchObject({
+      kind: "usage-error",
+      message: expect.stringContaining("--out"),
+    });
+  });
+  it("rejects --out without --resources, and --resources with --user or --stats", () => {
+    expect(parseArgs(["--out", "x.md", "--user", "a"])).toMatchObject({ kind: "usage-error" });
+    expect(parseArgs(["--resources", "--out", "x.md", "--stats"])).toMatchObject({
+      kind: "usage-error",
+    });
+    expect(parseArgs(["--resources", "--out", "x.md", "--user", "a"])).toMatchObject({
+      kind: "usage-error",
+    });
+  });
+});
+
+describe("run --resources (list seam)", () => {
+  const legacyEnv = {
+    LEGACY_SQL_CONNECTION_STRING: "Server=sql.invalid;Password=Secret-Sql-1",
+    LEGACY_SURVEYS_STORAGE_CONNECTION_STRING: "AccountName=a;AccountKey=Secret-Key-1",
+    LEGACY_RESULTS_STORAGE_CONNECTION_STRING: "AccountName=b;AccountKey=Secret-Key-2",
+  };
+  const listing = {
+    accounts: [
+      { name: "a", usedBy: ["surveys"], tables: ["T1", "T2"], containers: ["c1"], shares: ["s1"] },
+      { name: "b", usedBy: ["results"], tables: [], containers: [], shares: null },
+    ],
+    siteTables: [
+      { name: "Surveys", exists: true, stays: false },
+      { name: "Users", exists: true, stays: true },
+    ],
+  };
+  const noProviders = () => {
+    throw new Error("the provider set is not used by --resources");
+  };
+  function capture() {
+    const out: string[] = [];
+    const err: string[] = [];
+    return { out, err, io: { out: (t: string) => out.push(t), err: (t: string) => err.push(t) } };
+  }
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "resources-"));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it("refuses an output inside the repository, before it lists anything", async () => {
+    const { err, io } = capture();
+    let listed = false;
+    const inside = join(fileURLToPath(new URL("../../..", import.meta.url)), "server", "x-list.md");
+    const code = await run(["--resources", "--out", inside], io, noProviders, {
+      env: legacyEnv,
+      listResources: async () => {
+        listed = true;
+        return listing;
+      },
+    });
+    expect(code).toBe(2);
+    expect(listed).toBe(false);
+    expect(err.join("")).toContain("inside the repository");
+    expect(existsSync(inside)).toBe(false);
+  });
+
+  it("refuses an existing file and leaves it unchanged", async () => {
+    const { err, io } = capture();
+    const file = join(folder, "list.md");
+    writeFileSync(file, "keep");
+    const code = await run(["--resources", "--out", file], io, noProviders, {
+      env: legacyEnv,
+      listResources: async () => listing,
+    });
+    expect(code).toBe(2);
+    expect(err.join("")).toContain("already exists");
+    expect(readFileSync(file, "utf8")).toBe("keep");
+  });
+
+  it("exits 2 and names the variable when a connection string is missing", async () => {
+    const { err, io } = capture();
+    const code = await run(["--resources", "--out", join(folder, "l.md")], io, noProviders, {
+      env: { ...legacyEnv, LEGACY_SQL_CONNECTION_STRING: "" },
+      listResources: async () => listing,
+    });
+    expect(code).toBe(2);
+    expect(err.join("")).toContain("LEGACY_SQL_CONNECTION_STRING");
+  });
+
+  it("writes the Markdown list to the file and prints only counts", async () => {
+    const { out, err, io } = capture();
+    const file = join(folder, "list.md");
+    const code = await run(["--resources", "--out", file], io, noProviders, {
+      env: legacyEnv,
+      listResources: async () => listing,
+    });
+    expect(err.join("")).toBe("");
+    expect(code).toBe(0);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("## Storage account a");
+    expect(text).toContain("- T1");
+    expect(text).toContain("- Users: stays (the site uses it)");
+    expect(text).toContain("- Surveys: remove");
+    expect(text).toContain("added by hand");
+    expect(text).not.toContain("Secret");
+    expect(out.join("")).toMatch(
+      /2 storage account\(s\): 2 tables, 1 blob containers, 1 file shares/,
+    );
+    expect(out.join("")).not.toContain("T1");
+    expect(out.join("")).not.toContain(folder);
+  });
+
+  it("exits 1 with a safe message, writing no file, when listing fails", async () => {
+    const { out, err, io } = capture();
+    const file = join(folder, "list.md");
+    const code = await run(["--resources", "--out", file], io, noProviders, {
+      env: legacyEnv,
+      listResources: async () => {
+        throw new Error(`bad: ${legacyEnv.LEGACY_SQL_CONNECTION_STRING}`);
+      },
+    });
+    expect(code).toBe(1);
+    expect(out.join("")).toBe("");
+    expect(err.join("")).not.toContain("Secret");
+    expect(existsSync(file)).toBe(false);
   });
 });

@@ -65,7 +65,7 @@ function realOrSelf(path: string): string {
 }
 
 /** Whether the path, as written and as it really is, lies inside the repository. */
-function insideRepository(path: string, repoRoot: string): boolean {
+export function insideRepository(path: string, repoRoot: string): boolean {
   const roots = [resolve(repoRoot), realOrSelf(repoRoot)];
   const written = resolve(path);
   const real = existsSync(written)
