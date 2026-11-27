@@ -81,11 +81,9 @@ export async function checkFreeze(
 ): Promise<CheckResult[]> {
   const http = makeHttp(settings, deps);
   const config = await http.call(`${trimSlash(settings.todayStudioUrl)}/api/v1/config`);
-  const readOnly =
-    config.kind === "answer" && config.status === 200
-      ? isRecord(parseJson(config.text)) &&
-        (parseJson(config.text) as Record<string, unknown>).readOnly === true
-      : false;
+  const configBody =
+    config.kind === "answer" && config.status === 200 ? parseJson(config.text) : undefined;
+  const readOnly = isRecord(configBody) && configBody.readOnly === true;
   const readOnlyDetail =
     config.kind === "answer" && config.status === 200
       ? `today's Studio /config readOnly is ${readOnly}`
@@ -240,15 +238,30 @@ export async function runIntegrityChecks(
         );
       }
     } finally {
-      const del = await http.call(`${api}/surveys/${sid}`, { method: "DELETE", headers: auth });
-      const deleted = status(del, 204);
-      add(
-        "integrity:delete",
-        deleted,
-        deleted
-          ? "DELETE /surveys/<test> -> 204"
-          : `${describe("DELETE /surveys/<test>", del)}; remove the test survey ${surveyId} by hand`,
-      );
+      // Only an archived survey can be deleted, so the archive is a sub-step of the delete.
+      const archive = await http.call(`${api}/surveys/${sid}`, {
+        method: "PATCH",
+        headers: jsonHeaders,
+        body: JSON.stringify({ archived: true }),
+      });
+      const byHand = `remove the test survey ${surveyId} by hand`;
+      if (!status(archive, 200)) {
+        add(
+          "integrity:delete",
+          false,
+          `${describe("archive: PATCH /surveys/<test>", archive)}; ${byHand}`,
+        );
+      } else {
+        const del = await http.call(`${api}/surveys/${sid}`, { method: "DELETE", headers: auth });
+        const deleted = status(del, 204);
+        add(
+          "integrity:delete",
+          deleted,
+          deleted
+            ? "archive and DELETE /surveys/<test> -> 204"
+            : `${describe("DELETE /surveys/<test>", del)}; ${byHand}`,
+        );
+      }
     }
   }
   results.push(await bridgeKeyCheck(http, "integrity:bridge-key"));

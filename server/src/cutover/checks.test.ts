@@ -155,7 +155,12 @@ describe("checkHealth", () => {
   });
 });
 
-type World = { deleted: string[]; fail?: "post" | "delete" | "definition"; posted?: string };
+type World = {
+  deleted: string[];
+  fail?: "post" | "delete" | "definition" | "archive";
+  posted?: string;
+  archived?: boolean;
+};
 
 function integrityStub(world: World) {
   const sid = "new-survey-id";
@@ -182,7 +187,14 @@ function integrityStub(world: World) {
         items: world.posted ? [{ id: world.posted, data: { q1: "x" } }] : [],
         nextCursor: null,
       });
+    if (c.method === "PATCH" && p === `/api/v1/surveys/${sid}`) {
+      if (world.fail === "archive" || c.body !== JSON.stringify({ archived: true }))
+        return new Response("", { status: 500 });
+      world.archived = true;
+      return json({ id: sid, archived: true });
+    }
     if (c.method === "DELETE" && p === `/api/v1/surveys/${sid}`) {
+      if (!world.archived) return new Response("", { status: 409 });
       if (world.fail === "delete") return new Response("", { status: 500 });
       world.deleted.push(sid);
       return new Response(null, { status: 204 });
@@ -221,6 +233,7 @@ describe("runIntegrityChecks", () => {
       "POST /api/v1/surveys",
       "PUT /api/v1/surveys/new-survey-id/definition",
       "POST /api/v1/public/surveys/new-survey-id/responses",
+      "PATCH /api/v1/surveys/new-survey-id",
       "DELETE /api/v1/surveys/new-survey-id",
     ]);
     const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/api/v1/surveys"));
@@ -254,11 +267,25 @@ describe("runIntegrityChecks", () => {
     expect(del.detail).toContain("new-survey-id");
   });
 
+  it("a failed archive names the survey id and skips the delete", async () => {
+    const world: World = { deleted: [], fail: "archive" };
+    const { fetch, calls } = integrityStub(world);
+    const results = await runIntegrityChecks(settings, { fetch });
+    const del = byName(results, "integrity:delete");
+    expect(del.ok).toBe(false);
+    expect(del.detail).toContain("archive");
+    expect(del.detail).toContain("new-survey-id");
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
   it("the API token and the access key never appear in any detail", async () => {
     const world: World = { deleted: [], fail: "post" };
     const echo = integrityStub(world);
     const leaky = (async (input: string | URL, init?: RequestInit) => {
       const response = await echo.fetch(input, init);
+      if (new URL(String(input)).pathname === "/api/v1/surveys" && !init?.method) {
+        throw new TypeError(`connect failed ${new Headers(init?.headers).get("authorization")}`);
+      }
       if (new URL(String(input)).pathname.includes("getActive")) {
         throw new TypeError(`connect failed ${String(input)}`);
       }
@@ -273,5 +300,6 @@ describe("runIntegrityChecks", () => {
     const results = await runIntegrityChecks(settings, { fetch: leaky });
     expect(JSON.stringify(results)).not.toContain("SECRET");
     expect(byName(results, "integrity:bridge-key").ok).toBe(false);
+    expect(byName(results, "integrity:list").detail).toContain("***");
   });
 });
