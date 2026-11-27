@@ -2,7 +2,6 @@ import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig, type LegacyConfig } from "../config.js";
-import { insideRepository } from "../cutover/record.js";
 import type { ProjectMembership, SurveyRecord, User } from "../domain/types.js";
 import {
   formatResourceList,
@@ -13,6 +12,7 @@ import {
 import { measureLegacyStores, type MeasureOptions } from "../legacy/stats-source.js";
 import { formatStats, summariseStats, type StatsMeasurements } from "../legacy/stats.js";
 import { createProviders, type ProviderSet } from "../providers/index.js";
+import { insideRepository } from "./paths.js";
 import { GUID, safeErrorText, withEnvFile, type CliEnv, type CliIo } from "./common.js";
 
 export type { CliIo } from "./common.js";

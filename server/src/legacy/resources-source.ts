@@ -20,8 +20,11 @@ export interface AccountListing {
   readonly usedBy: readonly string[];
   readonly tables: readonly string[];
   readonly containers: readonly string[];
-  /** Null when the connection string reaches no file service (the local replica). */
+  /**
+   * Null when shares were not listed; `sharesNote` says why.
+   */
   readonly shares: readonly string[] | null;
+  readonly sharesNote?: string;
 }
 
 export interface SiteTable {
@@ -55,6 +58,16 @@ export function accountNameOf(connectionString: string): string {
   return "(unnamed)";
 }
 
+/** The endpoint settings of a connection string, never its key. */
+function endpointsOf(connectionString: string): string {
+  return connectionString
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => /^(blob|table|file|queue)endpoint=/i.test(part))
+    .sort()
+    .join(";");
+}
+
 async function namesOf<T extends { name?: string }>(
   what: string,
   items: AsyncIterable<T>,
@@ -68,8 +81,14 @@ async function namesOf<T extends { name?: string }>(
   return found.sort();
 }
 
+/** Opens the file service of a connection string; a seam for tests. */
+export type ShareServiceFactory = (
+  connectionString: string,
+) => Pick<ShareServiceClient, "listShares">;
+
 async function listAccount(
   connectionString: string,
+  makeShareService?: ShareServiceFactory,
 ): Promise<Omit<AccountListing, "name" | "usedBy">> {
   const local = isLocalStorageString(connectionString);
   let tables: TableServiceClient;
@@ -82,19 +101,25 @@ async function listAccount(
   } catch (error) {
     throw new LegacyStoreError("open a storage account", error);
   }
-  let shareService: ShareServiceClient | null = null;
-  try {
-    shareService = ShareServiceClient.fromConnectionString(connectionString);
-  } catch {
-    // A connection string without a file endpoint: no shares to list.
-  }
+  let shares: string[] | null = null;
+  let sharesNote = "(no file service in this connection string)";
   // Azurite serves no file shares, so the local replica has none to list.
-  const shares =
-    shareService === null || local ? null : await namesOf("shares", shareService.listShares());
+  if (!local) {
+    let shareService: Pick<ShareServiceClient, "listShares"> | null = null;
+    try {
+      shareService = (makeShareService ?? ShareServiceClient.fromConnectionString)(
+        connectionString,
+      );
+    } catch {
+      sharesNote = "(file shares not listed: could not open the file service)";
+    }
+    if (shareService !== null) shares = await namesOf("shares", shareService.listShares());
+  }
   return {
     tables: await namesOf("tables", tables.listTables()),
     containers: await namesOf("containers", blobs.listContainers()),
     shares,
+    ...(shares === null ? { sharesNote } : {}),
   };
 }
 
@@ -127,7 +152,10 @@ async function readSiteTables(connectionString: string): Promise<SiteTable[]> {
 }
 
 /** One account when both strings name the same account, the way the stores are shared. */
-export async function listLegacyResources(legacy: LegacyConfig): Promise<ResourceListing> {
+export async function listLegacyResources(
+  legacy: LegacyConfig,
+  makeShareService?: ShareServiceFactory,
+): Promise<ResourceListing> {
   const settings = [
     { role: "surveys", connectionString: legacy.surveysStorageConnectionString },
     { role: "results", connectionString: legacy.resultsStorageConnectionString },
@@ -136,7 +164,10 @@ export async function listLegacyResources(legacy: LegacyConfig): Promise<Resourc
   const seen = new Map<string, string[]>();
   for (const { role, connectionString } of settings) {
     const name = accountNameOf(connectionString);
-    const key = `${name}|${isLocalStorageString(connectionString)}`;
+    // Without an AccountName, two strings are told apart by their endpoints.
+    const key = `${name}|${isLocalStorageString(connectionString)}|${
+      name === "(unnamed)" ? endpointsOf(connectionString) : ""
+    }`;
     const roles = seen.get(key);
     if (roles !== undefined) {
       roles.push(role);
@@ -144,7 +175,7 @@ export async function listLegacyResources(legacy: LegacyConfig): Promise<Resourc
     }
     const usedBy = [role];
     seen.set(key, usedBy);
-    accounts.push({ name, usedBy, ...(await listAccount(connectionString)) });
+    accounts.push({ name, usedBy, ...(await listAccount(connectionString, makeShareService)) });
   }
   return { accounts, siteTables: await readSiteTables(legacy.sqlConnectionString) };
 }
@@ -174,7 +205,7 @@ export function formatResourceList(listing: ResourceListing): string {
       ...bullets(account.containers),
       "",
       "File shares",
-      ...bullets(account.shares ?? [], "(no file service in this connection string)"),
+      ...bullets(account.shares ?? [], account.sharesNote),
       "",
     );
   }
