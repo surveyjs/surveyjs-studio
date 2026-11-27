@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 export type CommandResult = {
   exitCode: number | null;
-  /** The remote prefix itself failed (exit 255) or the child was killed: not a result of the command. */
+  /** The command gave no result: the remote prefix failed (exit 255), the child was killed, or a binary could not start (nothing ran). */
   connectionLost: boolean;
   stdout: string;
   stderr: string;

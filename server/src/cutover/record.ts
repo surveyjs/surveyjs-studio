@@ -75,14 +75,24 @@ function insideRepository(path: string, repoRoot: string): boolean {
 }
 
 function parse(path: string): RecordEntry[] {
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => {
-      const entry = JSON.parse(line) as { version?: number } & Record<string, unknown>;
+  const entries: RecordEntry[] = [];
+  readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (line.trim() === "") return;
+      let entry: { version?: unknown } & Record<string, unknown>;
+      try {
+        entry = JSON.parse(line) as typeof entry;
+      } catch {
+        throw new RecordRefused(`record line ${index + 1} is not valid JSON`);
+      }
+      if (entry === null || typeof entry !== "object" || entry.version !== 1) {
+        throw new RecordRefused(`record line ${index + 1} has an unsupported version`);
+      }
       delete entry.version;
-      return entry as RecordEntry;
+      entries.push(entry as RecordEntry);
     });
+  return entries;
 }
 
 export function openRecord(

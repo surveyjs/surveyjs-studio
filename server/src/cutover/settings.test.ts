@@ -94,6 +94,14 @@ describe("loadSettings", () => {
     }
   });
 
+  it("refuses whitespace and shell characters in the server paths", () => {
+    for (const bad of ["/srv/a b.env", "/srv/a;rm.env", "$(x)", "/srv/a'b", "a|b", "a&b", "a`b"]) {
+      for (const name of ["CUTOVER_SOURCE_ENV", "CUTOVER_TARGET_ENV"]) {
+        expect(() => loadSettings(write({ ...complete, [name]: bad }))).toThrow(name);
+      }
+    }
+  });
+
   it("names the file when it cannot be read", () => {
     expect(() => loadSettings(join(dir, "missing.env"))).toThrow(SettingsError);
   });
@@ -112,6 +120,12 @@ describe("mask", () => {
     expect(masked).not.toContain("SECRET");
     expect(masked).not.toContain("%20");
     expect(masked.match(/\*\*\*/g)).toHaveLength(4);
+  });
+
+  it("hides the key in form encoding too", () => {
+    const settings = loadSettings(write(complete));
+    const form = new URLSearchParams({ k: "key SECRET/2&x" }).toString();
+    expect(mask(`body ${form}`, settings)).toBe("body k=***");
   });
 
   it("leaves text without secrets alone", () => {

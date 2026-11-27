@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { serverCommands } from "./server-commands.js";
@@ -67,9 +69,30 @@ describe("serverCommands", () => {
       { remote: [] },
       { local: [process.execPath, "-e", script] },
     ).run([], (line) => seen.push({ line, at: Date.now() - started }));
-    expect(seen.map((entry) => entry.line)).toEqual(["one", "two", "err", "last"]);
-    expect(seen[0]?.at ?? Infinity).toBeLessThan(seen[1]?.at ?? 0);
+    // The two pipes are not ordered against each other; each keeps its own order.
+    const lines = seen.map((entry) => entry.line);
+    expect(lines.filter((line) => line === "one" || line === "two")).toEqual(["one", "two"]);
+    expect(lines.filter((line) => line === "err" || line === "last")).toEqual(["err", "last"]);
+    const at = (text: string) => seen.find((entry) => entry.line === text)?.at ?? Infinity;
+    expect(at("one")).toBeLessThan(at("two"));
     expect(result.stdout).toBe("one\ntwo\n");
     expect(result.stderr).toBe("err\nlast");
+  });
+
+  it("treats a child killed by a signal as a lost connection", async () => {
+    const fake = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    const fakeSpawn = (() => {
+      queueMicrotask(() => fake.emit("close", null, "SIGTERM"));
+      return fake;
+    }) as unknown as typeof spawn;
+    const result = await serverCommands({ remote: ["ssh", "host"] }, { spawn: fakeSpawn }).run([
+      "x",
+    ]);
+    expect(result).toMatchObject({ exitCode: null, connectionLost: true });
+    const local = await serverCommands({ remote: [] }, { spawn: fakeSpawn, local: ["x"] }).run([]);
+    expect(local).toMatchObject({ exitCode: null, connectionLost: true });
   });
 });

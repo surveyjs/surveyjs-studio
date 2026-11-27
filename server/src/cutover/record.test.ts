@@ -94,4 +94,29 @@ describe("openRecord", () => {
     reopened.append({ kind: "freeze", at: "2026-11-27T10:03:00.000Z" });
     expect(openRecord(path, { resume: true, repoRoot }).entries()).toHaveLength(3);
   });
+
+  it("resume refuses a torn last line and an unsupported version, naming no content", () => {
+    const path = join(outside, "record.jsonl");
+    writeFileSync(
+      path,
+      `${JSON.stringify({ version: 1, ...start })}
+{"version":1,"kind":"ste`,
+    );
+    expect(() => openRecord(path, { resume: true, repoRoot })).toThrow(
+      "record line 2 is not valid JSON",
+    );
+    writeFileSync(
+      path,
+      `${JSON.stringify({ version: 2, kind: "start", at: "SECRET" })}
+`,
+    );
+    let message = "";
+    try {
+      openRecord(path, { resume: true, repoRoot });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("unsupported version");
+    expect(message).not.toContain("SECRET");
+  });
 });

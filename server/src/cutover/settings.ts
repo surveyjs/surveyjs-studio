@@ -77,12 +77,19 @@ export function loadSettings(file: string): CutoverSettings {
     else if (!httpsOrLoopback(value)) invalid.push(name);
     out[key] = value;
   }
+  for (const [key, name] of [
+    ["sourceEnv", "CUTOVER_SOURCE_ENV"],
+    ["targetEnv", "CUTOVER_TARGET_ENV"],
+  ] as const) {
+    // ssh re-joins its argv into one remote shell string, so such a path is refused outright.
+    if (out[key] !== "" && !/^[A-Za-z0-9_./:@%+=,-]+$/.test(out[key] ?? "")) invalid.push(name);
+  }
   if (missing.length > 0 || invalid.length > 0) {
     const parts: string[] = [];
     if (missing.length > 0) parts.push(`missing: ${missing.join(", ")}`);
     if (invalid.length > 0) {
       parts.push(
-        `invalid (an https URL is required; http only for localhost, 127.0.0.1 or [::1]): ${invalid.join(", ")}`,
+        `invalid (URLs need https, http only for localhost, 127.0.0.1 or [::1]; server paths take no whitespace or shell characters): ${invalid.join(", ")}`,
       );
     }
     throw new SettingsError(`the settings file has ${parts.join("; ")}`);
@@ -99,6 +106,7 @@ export function mask(text: string, settings: CutoverSettings): string {
     secrets.add(secret);
     secrets.add(encodeURIComponent(secret));
     secrets.add(encodeURI(secret));
+    secrets.add(new URLSearchParams({ k: secret }).toString().slice(2));
   }
   // Longest first, so an encoded form containing another form is replaced whole.
   let result = text;
