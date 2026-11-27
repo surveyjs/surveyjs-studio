@@ -79,7 +79,8 @@ function parse(path: string): RecordEntry[] {
     .split("\n")
     .filter((line) => line.trim() !== "")
     .map((line) => {
-      const { version: _version, ...entry } = JSON.parse(line) as { version: number } & RecordEntry;
+      const entry = JSON.parse(line) as { version?: number } & Record<string, unknown>;
+      delete entry.version;
       return entry as RecordEntry;
     });
 }

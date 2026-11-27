@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export type CommandResult = {
@@ -53,7 +53,8 @@ export function serverCommands(
             stderr,
           });
         };
-        const child = spawn(argv[0], argv.slice(1), {
+        const [command = "", ...rest] = argv;
+        const child: ChildProcess = spawn(command, rest, {
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
         });

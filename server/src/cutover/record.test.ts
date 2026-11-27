@@ -87,7 +87,7 @@ describe("openRecord", () => {
     record.append(step);
     const lines = readFileSync(path, "utf8").trim().split("\n");
     expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[0])).toMatchObject({ version: 1, kind: "start" });
+    expect(JSON.parse(lines[0] ?? "")).toMatchObject({ version: 1, kind: "start" });
 
     const reopened = openRecord(path, { resume: true, repoRoot });
     expect(reopened.entries()).toEqual([start, step]);

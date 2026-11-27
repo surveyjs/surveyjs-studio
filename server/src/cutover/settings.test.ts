@@ -45,12 +45,14 @@ describe("loadSettings", () => {
 
   it("treats an empty remote prefix as none", () => {
     expect(loadSettings(write({ ...complete, CUTOVER_REMOTE: "" })).remote).toEqual([]);
-    const { CUTOVER_REMOTE: _remote, ...without } = complete;
+    const without = { ...complete };
+    delete without.CUTOVER_REMOTE;
     expect(loadSettings(write(without)).remote).toEqual([]);
   });
 
   it("reads the file only, not the environment", () => {
-    const { CUTOVER_API_TOKEN: _token, ...without } = complete;
+    const without = { ...complete };
+    delete without.CUTOVER_API_TOKEN;
     process.env.CUTOVER_API_TOKEN = "from-the-environment";
     try {
       expect(() => loadSettings(write(without))).toThrow(/CUTOVER_API_TOKEN/);
@@ -60,7 +62,9 @@ describe("loadSettings", () => {
   });
 
   it("lists every missing name and no value", () => {
-    const { CUTOVER_BRIDGE_URL: _a, CUTOVER_SOURCE_ENV: _b, ...rest } = complete;
+    const rest = { ...complete };
+    delete rest.CUTOVER_BRIDGE_URL;
+    delete rest.CUTOVER_SOURCE_ENV;
     let error: unknown;
     try {
       loadSettings(write(rest));

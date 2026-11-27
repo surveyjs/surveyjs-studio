@@ -20,8 +20,8 @@ describe("serverCommands", () => {
       "status",
       "a b; echo hi",
     ]);
-    const [command, args, options] = (spawnSpy as unknown as ReturnType<typeof vi.fn>).mock
-      .calls[0];
+    const [command, args, options] =
+      (spawnSpy as unknown as ReturnType<typeof vi.fn>).mock.calls[0] ?? [];
     expect(command).toBe(process.execPath);
     expect(args.slice(0, 2)).toEqual(["-e", script]);
     expect(options.shell).toBe(false);
@@ -68,7 +68,7 @@ describe("serverCommands", () => {
       { local: [process.execPath, "-e", script] },
     ).run([], (line) => seen.push({ line, at: Date.now() - started }));
     expect(seen.map((entry) => entry.line)).toEqual(["one", "two", "err", "last"]);
-    expect(seen[0].at).toBeLessThan(seen[1].at);
+    expect(seen[0]?.at ?? Infinity).toBeLessThan(seen[1]?.at ?? 0);
     expect(result.stdout).toBe("one\ntwo\n");
     expect(result.stderr).toBe("err\nlast");
   });
