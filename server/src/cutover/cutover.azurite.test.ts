@@ -136,31 +136,48 @@ async function replicaSnapshot(): Promise<Record<string, string[]>> {
   } finally {
     await pool.close();
   }
-  const tableService = TableServiceClient.fromConnectionString(
-    config.surveysStorageConnectionString,
-    { allowInsecureConnection: true },
-  );
-  for await (const table of tableService.listTables()) {
-    const name = table.name ?? "";
-    const client = localTableClient(
-      config.surveysStorageConnectionString,
-      name,
-      "LEGACY_SURVEYS_STORAGE_CONNECTION_STRING",
-    );
-    const rows: string[] = [];
-    for await (const entity of client.listEntities()) {
-      rows.push(`${entity.partitionKey}/${entity.rowKey}/${entity.etag}`);
-    }
-    snapshot[`table/${name}`] = rows.sort();
+  // Both storage settings; one account named by both (as the replica's are) is read once.
+  const accounts = new Map<string, string>();
+  for (const [variable, connectionString] of [
+    ["LEGACY_SURVEYS_STORAGE_CONNECTION_STRING", config.surveysStorageConnectionString],
+    ["LEGACY_RESULTS_STORAGE_CONNECTION_STRING", config.resultsStorageConnectionString],
+  ] as const) {
+    if (!accounts.has(connectionString)) accounts.set(connectionString, variable);
   }
-  for await (const container of blobService.listContainers()) {
-    const names: string[] = [];
-    for await (const blob of blobService.getContainerClient(container.name).listBlobsFlat()) {
-      names.push(`${blob.name}/${blob.properties.etag}`);
+  for (const [connectionString, variable] of accounts) {
+    const tableService = TableServiceClient.fromConnectionString(connectionString, {
+      allowInsecureConnection: true,
+    });
+    for await (const table of tableService.listTables()) {
+      const name = table.name ?? "";
+      const client = localTableClient(connectionString, name, variable);
+      const rows: string[] = [];
+      for await (const entity of client.listEntities()) {
+        rows.push(`${entity.partitionKey}/${entity.rowKey}/${entity.etag}`);
+      }
+      snapshot[`${variable}/table/${name}`] = rows.sort();
     }
-    snapshot[`blob/${container.name}`] = names.sort();
+    const blobs = BlobServiceClient.fromConnectionString(connectionString);
+    for await (const container of blobs.listContainers()) {
+      const names: string[] = [];
+      for await (const blob of blobs.getContainerClient(container.name).listBlobsFlat()) {
+        names.push(`${blob.name}/${blob.properties.etag}`);
+      }
+      snapshot[`${variable}/blob/${container.name}`] = names.sort();
+    }
   }
   return snapshot;
+}
+
+/**
+ * The storage service's clock (Azurite stamps the table and blob change times; one process
+ * serves both), from the Date header of an answer: whole seconds, rounded down.
+ */
+async function storageClock(): Promise<number> {
+  const answer = await blobService.getProperties();
+  const date = Date.parse(answer._response.headers.get("date") ?? "");
+  if (!Number.isFinite(date)) throw new Error("the storage service sent no Date header");
+  return date;
 }
 
 /** The virtual clock of one window: `sleep` moves it on, and ages a held run lock as much. */
@@ -363,10 +380,9 @@ const PASSED_WINDOW = [
 
 /** The evidence lines of the record's last entry for `step`. */
 function evidenceOf(entries: readonly RecordEntry[], step: string): string[] {
-  const entry = [...entries].reverse().find((e) => e.kind === "step" && e.step === step) as Extract<
-    RecordEntry,
-    { kind: "step" }
-  >;
+  const found = [...entries].reverse().find((e) => e.kind === "step" && e.step === step);
+  expect(found, `a ${step} entry`).toBeDefined();
+  const entry = found as Extract<RecordEntry, { kind: "step" }>;
   return [
     ...entry.evidence.lines,
     ...(entry.evidence.checks ?? []).map((c) => `${c.name} ${c.ok} ${c.detail}`),
@@ -382,8 +398,10 @@ function expectNoSecrets(window: Window, ...texts: string[]): void {
 }
 
 beforeAll(async () => {
-  // The replica's last write: the global setup's fixture load, or an earlier file's restore.
-  const replicaWrittenBy = Date.now();
+  // The replica's last write (the global setup's fixture load, or an earlier file's restore) is
+  // before now, on this machine's clock and on the storage service's (a second up for its
+  // whole-second Date header).
+  const replicaWrittenBy = Math.max(Date.now(), (await storageClock()) + 1000);
 
   // On the server the environment is the new Studio's; here the child commands inherit the test
   // run's, whose STORAGE_PROVIDER (the replica's) would win over `status --env-file`'s.
@@ -437,9 +455,14 @@ beforeAll(async () => {
   demoapiUrl = await demoapiStandIn();
 
   // Deletions leave no change time: the last write is the one before this file started.
+  // The marks take the earlier of the two clocks, so both must be past the margin (and a few
+  // seconds of slack), whichever of them runs behind.
   const readyAt = replicaWrittenBy + MARKS_MARGIN_MS + 10_000;
-  const wait = readyAt - Date.now();
-  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  for (;;) {
+    const behind = readyAt - Math.min(Date.now(), await storageClock());
+    if (behind <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(behind, 30_000)));
+  }
 }, MARKS_MARGIN_MS + 120_000);
 
 afterAll(async () => {
@@ -465,6 +488,7 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
   it("every step green, then go", { timeout: SCENARIO_TIMEOUT }, async () => {
     const window = await openWindow();
     const record = join(window.dir, "record.jsonl");
+    const before = await replicaSnapshot();
     const result = await window.cutover(record, ["y", "y", "y", "y", "y", "go"]);
     expect(result.err).toBe("");
     expect(result.code, result.out).toBe(0);
@@ -491,6 +515,9 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
     expect(status.last.delta).toMatchObject({ exitCode: 0 });
     expect(status.last.reconcile).toMatchObject({ exitCode: 0 });
     expect(status.last.verify).toMatchObject({ exitCode: 0 });
+
+    // The whole window, the integrity checks' writes included, wrote nothing to the replica.
+    expect(await replicaSnapshot()).toEqual(before);
   });
 
   it(
@@ -586,7 +613,15 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
       expect(evidenceOf(entries, "verify")).toEqual(
         expect.arrayContaining(["verify: exit 0", "verify | verify: OK, 0 differences, 0 pending"]),
       );
-      expectNoSecrets(window, failed.out, result.out, readFileSync(second, "utf8"));
+      expectNoSecrets(
+        window,
+        failed.out,
+        failed.err,
+        readFileSync(first, "utf8"),
+        result.out,
+        result.err,
+        readFileSync(second, "utf8"),
+      );
     },
   );
 
@@ -596,8 +631,9 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
     async () => {
       const window = await openWindow();
       const record = join(window.dir, "record.jsonl");
-      // The first delta is stopped under way (its process killed once it reports progress): no
-      // result, as when the connection drops; its run lock may be left behind.
+      // The first delta is stopped under way: its process killed once it reports progress, with
+      // SIGKILL so that no handler of its own runs on any platform. No result, as when the
+      // connection drops, and its run lock is left behind until it goes stale.
       let deltas = 0;
       const killing = serverCommands(
         { remote: [] },
@@ -605,7 +641,7 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
           spawn: ((command: string, args: readonly string[], options: object) => {
             const child = nodeSpawn(command, args, options);
             if (args.includes("delta") && ++deltas === 1) {
-              child.stderr?.once("data", () => child.kill());
+              child.stderr?.once("data", () => child.kill("SIGKILL"));
             }
             return child;
           }) as typeof nodeSpawn,
@@ -625,6 +661,9 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
       });
       expect(resumed.code, resumed.out).toBe(0);
       expect(resumed.out).toContain("Resuming at delta-reconcile: checking the freeze again.");
+      // The killed delta's lease was waited out on the virtual clock, then taken over.
+      expect(resumed.out).toContain("migrate-hosted delta is still running");
+      expect(resumed.out).toContain("took over the run lock of delta");
       expect(deltas).toBe(2);
       const entries = entriesOf(record);
       expect(stepsOf(entries)).toEqual([
@@ -639,6 +678,14 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
       const status = await window.status();
       expect(status.running).toBeNull();
       expect(status.last.delta).toMatchObject({ exitCode: 0 });
+      expectNoSecrets(
+        window,
+        stopped.out,
+        stopped.err,
+        resumed.out,
+        resumed.err,
+        readFileSync(record, "utf8"),
+      );
     },
   );
 });
