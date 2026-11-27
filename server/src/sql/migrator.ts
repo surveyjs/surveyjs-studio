@@ -96,6 +96,48 @@ export function olderVersionsOf(text: string): OlderVersions | null {
   return null;
 }
 
+/** The last migration written before the mark existed: 0001–0012 stay unmarked (count as `refuse`). */
+export const LAST_UNMARKED_MIGRATION = 12;
+
+/**
+ * What breaks the declaration rule in the two dialects' migrations after 0012: a file without a
+ * mark, different marks for one version, or a version only one dialect has. Empty when it holds.
+ */
+export function undeclaredOlderVersions(
+  sqlite: readonly Migration[],
+  postgres: readonly Migration[],
+): string[] {
+  const later = (migrations: readonly Migration[]) =>
+    new Map(
+      migrations.filter((m) => m.version > LAST_UNMARKED_MIGRATION).map((m) => [m.version, m]),
+    );
+  const dialects = { sqlite: later(sqlite), postgres: later(postgres) };
+  const versions = [...new Set([...dialects.sqlite.keys(), ...dialects.postgres.keys()])].sort(
+    (a, b) => a - b,
+  );
+  const problems: string[] = [];
+  for (const version of versions) {
+    const s = dialects.sqlite.get(version);
+    const p = dialects.postgres.get(version);
+    if (!s || !p) {
+      problems.push(`${label((s ?? p)!)}: only in ${s ? "sqlite" : "postgres"}`);
+      continue;
+    }
+    if (s.olderVersions === null) problems.push(`sqlite/${label(s)}: no older-versions mark`);
+    if (p.olderVersions === null) problems.push(`postgres/${label(p)}: no older-versions mark`);
+    if (
+      s.olderVersions !== null &&
+      p.olderVersions !== null &&
+      s.olderVersions !== p.olderVersions
+    ) {
+      problems.push(
+        `${label(s)}: older-versions is ${s.olderVersions} in sqlite but ${p.olderVersions} in postgres`,
+      );
+    }
+  }
+  return problems;
+}
+
 const asOlderVersions = (value: unknown): OlderVersions | null =>
   value === "run" || value === "refuse" ? value : null;
 
@@ -159,8 +201,21 @@ const createTable = (dialect: SqlDialectName) =>
     } not null, older_versions text)`,
   );
 
-/** A database an older build migrated has `schema_migrations` without `older_versions`. */
-async function addOlderVersionsColumn(db: Kysely<DatabaseSchema>): Promise<void> {
+/**
+ * A database an older build migrated has `schema_migrations` without `older_versions`. PostgreSQL
+ * adds it with `if not exists` to the table the search path finds (introspection would look in
+ * every schema); SQLite has no `if not exists` for a column, so it looks first.
+ */
+async function addOlderVersionsColumn(
+  db: Kysely<DatabaseSchema>,
+  dialect: SqlDialectName,
+): Promise<void> {
+  if (dialect === "postgres") {
+    await sql`alter table schema_migrations add column if not exists older_versions text`.execute(
+      db,
+    );
+    return;
+  }
   const tables = await db.introspection.getTables();
   const table = tables.find((t) => t.name === "schema_migrations");
   if (table?.columns.some((column) => column.name === "older_versions")) return;
@@ -233,7 +288,7 @@ export async function migrate(
     let status: MigrationStatus;
     try {
       await createTable(database.dialect).execute(db);
-      await addOlderVersionsColumn(db);
+      await addOlderVersionsColumn(db, database.dialect);
       status = compare(await readApplied(db), migrations);
       const refusing = refusingMigrations(status);
       if (refusing.length > 0) throw new DatabaseTooNewError(refusing[0]!);
