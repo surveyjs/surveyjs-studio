@@ -113,11 +113,13 @@ page is [Hosted cutover](../operations/hosted-cutover.md).
   the fallback.
 - **The freeze is checked, not made.** People turn on `READ_ONLY` and stop the old service; the script checks today's
   Studio's `/config` and that the old service no longer answers, records the freeze time, and starts the final `delta`
-  no sooner than the marks' margin (5 minutes) after it.
+  no sooner than the marks' margin (5 minutes) after it. Go is offered only after one more freeze check.
 - **The preflight refuses** a target whose copy has not finished or that has no passed `verify --full` since, so a
   window cannot be started that its own `verify` would refuse after the old service has stopped. For a command left
   running on the server after a dropped connection, the migration tool gained a run lock and `migrate-hosted status`
-  ([ADR 0044](0044-the-hosted-migration-tool.md)'s guide): `--resume` waits for it, then runs the step again.
+  ([ADR 0044](0044-the-hosted-migration-tool.md)'s guide): `--resume` waits for it, then runs the step again. As
+  built, the preflight reads the new database's schema state (pending migrations, whether this version starts on it)
+  through `migrate-hosted status`, from the target env file only, never the environment's database settings.
 - **The integrity checks are plain HTTP** on the test host names: with the test account's API token, its surveys and
   results and a write cycle on a test survey that is deleted again; the bridge with the account's migrated access key;
   the public run page and public results. Not `smoke` and browser user-story checks, as planned: `smoke` compares the

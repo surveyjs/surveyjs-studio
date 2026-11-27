@@ -25,7 +25,7 @@ the hosted image next to the running app, with the private folder of the env fil
 [Hosted migration › Where it runs](hosted-migration.md#where-it-runs) does it), for example:
 
 ```text
-CUTOVER_REMOTE=ssh operator@<the new server> docker compose -f <the compose file> run --rm -T -v /srv/migration:/migration <the app service>
+CUTOVER_REMOTE=ssh operator@<the new server> docker compose -f <the compose file> run --rm --no-deps -T -v /srv/migration:/migration <the app service>
 ```
 
 The exact prefix for the new server is in its private set-up notes. Three things it must do:
@@ -47,9 +47,8 @@ server to the test host names.
 
 - Mount the private folder that holds the settings, the env files and the record, and give the paths inside the
   container. The record may not be inside the repository, which in the image is `/app`.
-- The preflight's database check (`surveyjs-studio status --env-file <CUTOVER_TARGET_ENV>`) lets variables already set
-  in the environment win over that file. Run the script from a shell where `STORAGE_PROVIDER` and `DATABASE_URL` are
-  not set, or where they name the same database as the file.
+- Every command the script runs reads the new database from `CUTOVER_TARGET_ENV` only, the preflight's schema check
+  included (`migrate-hosted status --target`): the container's own `STORAGE_PROVIDER` and `DATABASE_URL` play no part.
 - The self-hosted image does not have the command: `surveyjs-studio cutover` answers
   `cutover is part of the hosted edition only.` with exit 2.
 
@@ -61,7 +60,9 @@ Check these the day before. The preflight refuses to go on without the first thr
    and `reconcile` ran, and a `verify --full` after them passed. The preflight refuses without a passed
    `verify --full` dated at or after the end of the copy: the window's `verify` would refuse later, after the old
    service has been stopped.
-2. **The new server's database has no pending migration** (`surveyjs-studio status` on the server).
+2. **The new server's database has no pending migration:** on the server,
+   `surveyjs-studio migrate-hosted status --target <the target env file>` prints
+   `Schema: up to date, this version can start on it`.
 3. **`demoapi.surveyjs.io` is up**, and the bridge forwards to it (`BRIDGE_LEGACY_URL`).
 4. **The test account is ready** on the new server: its access key was copied by the migration, it has a published
    personal survey with public results on, and it has a **Personal API token** made on the new Studio's API tokens page
@@ -86,7 +87,7 @@ the environment) and never prints it.
 | `CUTOVER_OLD_SERVICE_URL`  | A URL of the old service that answers with a 2xx while it runs. It is used exactly as configured: no path is added to it                                            |        |
 | `CUTOVER_REMOTE`           | The command prefix that reaches the server ([above](#who-runs-it-and-where)); empty runs the commands on this machine ([the fallback](#the-fallback-on-the-server)) |        |
 | `CUTOVER_SOURCE_ENV`       | The old stores' env file for `migrate-hosted --source`, as a path on the server (inside the container)                                                              |        |
-| `CUTOVER_TARGET_ENV`       | The new database's env file for `migrate-hosted --target` and `status --env-file`, as a path on the server                                                          |        |
+| `CUTOVER_TARGET_ENV`       | The new database's env file for `migrate-hosted --target`, as a path on the server                                                                                  |        |
 | `CUTOVER_API_TOKEN`        | The test account's Personal API token (`sjs_…`) on the new server                                                                                                   | yes    |
 | `CUTOVER_ACCESS_KEY`       | The test account's access key, as the migration copied it                                                                                                           | yes    |
 | `CUTOVER_PUBLIC_SURVEY_ID` | The id of the test account's published personal survey with public results on, copied by the migration                                                              |        |
@@ -115,15 +116,16 @@ retry, never a warning that is passed over.
 
 ### Step 1: preflight
 
-Reads only. On the server:
+Reads only. On the server, one command:
+**`surveyjs-studio migrate-hosted status --target <CUTOVER_TARGET_ENV> --json`**
+([`status`](hosted-migration.md#status)). It prints the new database's schema state (read from that file's database,
+never the environment's), when the copy finished, the last passed `verify --full`, when the marks were taken, and the
+last `delta`, `reconcile` and `verify` with their times and exit codes. Refused when:
 
-- **`surveyjs-studio status --env-file <CUTOVER_TARGET_ENV> --json`:** this version can start on the new database and
-  no migration is pending. Otherwise it is refused: run `surveyjs-studio migrate` on the server.
-- **`surveyjs-studio migrate-hosted status --target <CUTOVER_TARGET_ENV> --json`**
-  ([`status`](hosted-migration.md#status)): it prints when the copy finished, the last passed `verify --full`, when the
-  marks were taken, and the last `delta`, `reconcile` and `verify` with their times and exit codes. Refused when the
-  copy has not finished, when there is no passed `verify --full` at or after the copy's end, when the target has no
-  marks, or when a migration command is running on the target.
+- the schema state is missing or malformed (an image older than the script), this version would refuse to start on
+  the new database, or a migration is pending (run `surveyjs-studio migrate` on the server);
+- the copy has not finished, there is no passed `verify --full` at or after the copy's end, or the target has no marks;
+- a migration command is running on the target.
 
 Over HTTP:
 
@@ -202,12 +204,17 @@ hosted sign-in goes through the site.
 | `integrity:public-run`     | `GET /s/<the public survey>` answers `200` with HTML, and `GET /api/v1/public/surveys/<the public survey>` answers `200` |
 | `integrity:public-results` | `GET /api/v1/public/surveys/<the public survey>/results`: `200`                                                          |
 
-When the delete fails, its detail names the test survey's id: remove it by hand. A deleted test survey does not disturb
+When the delete fails, its detail names the test survey's id: remove it by hand. When the create fails or gets no
+answer, its detail names the survey it asked for, `Cutover check <time>` with the exact time: the server may have
+created it all the same, so if a survey of that name exists, remove it by hand. A deleted test survey does not disturb
 a later attempt: its `delta`, `reconcile` and `verify --no-pending` still pass.
 
 ### Step 6: go or no-go
 
-The script prints each step's evidence from the record, then asks `Type go or no-go:`.
+First the script checks the freeze once more, in every run (also one resumed at this step): go is never offered on a
+lifted freeze. If today's Studio is no longer read-only or the old service answers, it records a failed freeze and
+goes back to the freeze step, as [`--resume`](#stopping-and---resume) does. When the freeze holds, it prints each
+step's evidence from the record and that last freeze check, then asks `Type go or no-go:`.
 
 - **Go** (exit 0): it names the next steps by hand, a full database backup on the new server, then both host names
   (studio and api) switched to it. See [After go](#after-go).
@@ -233,6 +240,8 @@ from there, with no `wipe`.
 3. **The old service stays stopped** and today's Studio stays read-only. Problems are fixed on the new server; there is
    no reverse sync. `LEGACY_KEY_REVOKE` is turned on once the switch has held for a day
    ([the takeover runbook](legacy-api-takeover.md#6-the-days-after)), and the checking month of ADR 0042 point 6 starts.
+4. **No `migrate-hosted` command touches the database once it is live,** neither the scheduled daily `delta` and
+   `reconcile` nor one by hand: stop any schedule.
 
 ## The record
 
@@ -274,18 +283,19 @@ pnpm cutover --settings <private folder>/cutover.env --record <private folder>/w
 - **The freeze is checked again** before `delta-reconcile`, `verify` and `integrity`. If it was lifted in between
   (today's Studio no longer read-only, or the old service answering), the script records a failed freeze and goes back
   to the freeze step: a new freeze time, a new 5-minute margin, then `delta` and `reconcile` again. A record with no
-  confirmed freeze time goes back to the freeze step too.
+  confirmed freeze time goes back to the freeze step too. Before the decision the freeze is checked in every run
+  ([step 6](#step-6-go-or-no-go)).
 - **A migration command still running on the target** (its run lock is live, `migrate-hosted status` shows it) is
   waited for, checked every 15 seconds. Then the step **always runs again**, whatever that command's outcome:
   `delta`, `reconcile` and `verify` are safe to run again, and doing so costs only window time. An interrupted
   `delta-reconcile` runs both commands again. A lock not renewed for 5 minutes is stale: its run stopped, and it holds
   nothing up ([The run lock](hosted-migration.md#the-run-lock)).
 
-| Exit code | Meaning                                                                                                                      |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 0         | Go                                                                                                                           |
-| 1         | No-go, or stopped (interrupted, a lost connection, the input ended): continue with `--resume` unless a decision was recorded |
-| 2         | A usage error or a refusal: a missing or invalid setting, a record inside the repository, a record that exists or is closed  |
+| Exit code | Meaning                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0         | Go                                                                                                                                                     |
+| 1         | No-go, or stopped (interrupted, a lost connection, the input ended): continue with `--resume` unless a decision was recorded                           |
+| 2         | A usage error or a refusal: a missing or invalid setting, a record inside the repository, a record that exists or is closed, `--resume` with no record |
 
 ## The legacy resource list
 
@@ -327,4 +337,5 @@ On the new server the app has database migrations, so going back to the previous
   | 2    | The previous image predates the rule (it does not know the flag), or a usage error         | Prints the error and goes back as before; if that version refuses the database at start-up, restore the pre-deploy backup  |
 
 The new server's deploy scripts follow this rule; they are private (ADR 0042). Only images that include the rule start
-on a database with an unknown "run" migration, so the first deploy after it still rolls back by restoring the backup.
+on a database with an unknown "run" migration, so the first deploy after it still rolls back by restoring the backup
+when that deploy applied a migration.

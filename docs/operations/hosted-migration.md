@@ -180,21 +180,29 @@ taken, then the end and the exit code, and the arguments as given (flags and pat
 surveyjs-studio migrate-hosted status --target <env file> [--json]
 ```
 
-Reads the target only (no source) and prints whether the copy finished, the marks and when they were taken, the last
-passed full `verify`, a command still running (its lease, with `stale` when it was not renewed for 5 minutes), and the
-last `copy`, `delta`, `reconcile` and `verify`. A last run with no end did not finish: it is running (the lock is its),
-or it was killed. It refuses (exit 2) a target database that does not exist and one with no migration state yet.
+Reads the target only (no source) and prints the target database's schema state, whether the copy finished, the marks
+and when they were taken, the last passed full `verify`, a command still running (its lease, with `stale` when it was
+not renewed for 5 minutes), and the last `copy`, `delta`, `reconcile` and `verify`. A last run with no end did not
+finish: it is running (the lock is its, and its lease is not stale), or it was killed. It refuses (exit 2) a target
+database that does not exist and one with no migration state yet.
+
+The schema state is read from the `--target` file's database, never from the environment, and `status` applies no
+migration. The first line says it, for example `Schema: up to date, this version can start on it`, or
+`Schema: 1 pending migration (0021-…), this version can start on it`; a database a newer version migrated with a
+migration not marked `older-versions: run` reads `this version would refuse to start on it` and names that migration
+([ADR 0024](../adr/0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations)).
 
 `--json` prints one object, which [`pnpm cutover`](hosted-cutover.md) reads:
 
-| Field          | Holds                                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------------- |
-| `copyComplete` | `{ at }` when a `copy` finished, else `null`                                                      |
-| `marks`        | The high-water marks (`tables`, `blobs`) and `takenAt`, else `null`                               |
-| `fullVerify`   | `{ at }` of the last full `verify` that passed (a red one removes it), else `null`                |
-| `running`      | The lease: `command`, `host`, `pid`, `startedAt`, `renewedAt`; `null` when nothing holds the lock |
-| `stale`        | `true` when that lease was not renewed for 5 minutes                                              |
-| `last`         | Per command: `startedAt`, and `endedAt` and `exitCode` once it ended, and `options`               |
+| Field          | Holds                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copyComplete` | `{ at }` when a `copy` finished, else `null`                                                                                                                         |
+| `marks`        | The high-water marks (`tables`, `blobs`) and `takenAt`, else `null`                                                                                                  |
+| `fullVerify`   | `{ at }` of the last full `verify` that passed (a red one removes it), else `null`                                                                                   |
+| `running`      | The lease: `command`, `host`, `pid`, `startedAt`, `renewedAt`; `null` when nothing holds the lock                                                                    |
+| `stale`        | `true` when that lease was not renewed for 5 minutes                                                                                                                 |
+| `last`         | Per command: `startedAt`, and `endedAt` and `exitCode` once it ended, and `options`                                                                                  |
+| `schema`       | The `--target` database's schema: `pending` (`version` and `name` of each migration this version would apply) and `canStart` (`true` when this version starts on it) |
 
 ## Timing the window
 

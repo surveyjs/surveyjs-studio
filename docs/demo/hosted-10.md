@@ -137,19 +137,18 @@ EOF
 
 - **Check:** `true` and `200`. The public survey is Olivia's "Customer feedback", published with public results.
 
-Run the window. The preflight's database check lets variables already set in the environment win over the target file,
-so run it from a shell without `STORAGE_PROVIDER` or `DATABASE_URL` (the first line prints nothing then):
+Run the window. Every command it runs reads the new database from the target file only (`STORAGE_PROVIDER` or
+`DATABASE_URL` in your shell play no part):
 
 ```sh
-env | grep -E '^(STORAGE_PROVIDER|DATABASE_URL)='
 pnpm cutover --settings "$DEMO/cutover.env" --record "$DEMO/window-1.jsonl"; echo "exit $?"
 ```
 
 Type `y` at each step, and `go` at the end.
 
-- **Check, step 1:** `database: can start true, pending migrations 0`, three checks `health:studio`, `health:bridge`
-  and `health:forwarded` with `ok`, then `copy finished: …`, `last green verify --full: …`, the marks, the last
-  `delta`, `reconcile` and `verify`, and `Step preflight: passed.`
+- **Check, step 1:** three checks `health:studio`, `health:bridge` and `health:forwarded` with `ok`, then
+  `database: can start true, pending migrations: none`, `copy finished: …`, `last green verify --full: …`, the marks,
+  the last `delta`, `reconcile` and `verify`, and `Step preflight: passed.`
 - **Check, step 2:** `freeze:read-only | ok | today's Studio /config readOnly is true`,
   `freeze:old-service-stopped | ok | the old service does not answer (…)`, `Freeze confirmed at …`, then a countdown of
   five minutes before the next prompt.
@@ -158,7 +157,8 @@ Type `y` at each step, and `go` at the end.
 - **Check, step 5:** ten `integrity:` checks, all `ok`: the token lists the surveys and reads the public survey's
   results; a test survey is created, gets a definition and a response, its results show the response, and it is
   deleted; the bridge answers with the access key; the run page and the public results answer.
-- **Check, step 6:** the evidence of each step, `Type go or no-go:`, then after `go`:
+- **Check, step 6:** `Before the decision: checking the freeze again.` and both `freeze:` checks `ok`, the evidence of
+  each step ending with `- freeze checked again before the decision: held`, `Type go or no-go:`, then after `go`:
   `Go. Next, by hand: take a full database backup on the new server, then switch both host names (studio and api) to it.`
   and `exit 0`.
 
@@ -171,8 +171,9 @@ pnpm migrate:hosted status --target "$DEMO/target.env"
 ```
 
 - **Check:** a `start`, five `step` entries with `"outcome":"passed"`, a `freeze` between the second and the third, and
-  a `decision` of `go`; `0` (the token and the key appear nowhere, not even URL-encoded); `Running: nothing` and the
-  last `delta`, `reconcile` and `verify` with `exit 0`.
+  a `decision` of `go`; `0` (the token and the key appear nowhere, not even URL-encoded);
+  `Schema: up to date, this version can start on it`, `Running: nothing` and the last `delta`, `reconcile` and
+  `verify` with `exit 0`.
 
 A run is over once it has a decision, and a record stays outside the repository:
 
@@ -275,8 +276,8 @@ printf 'y\nno-go\n' | docker exec -i hosted10-app surveyjs-studio cutover --sett
   --record /migration/window-image.jsonl; echo "exit $?"
 ```
 
-- **Check:** the same preflight as in section 1, from inside the image: `database: can start true, pending migrations 0`,
-  `health:studio`, `health:bridge` and `health:forwarded` with `ok`, the copy and the last runs, and
+- **Check:** the same preflight as in section 1, from inside the image: `health:studio`, `health:bridge` and
+  `health:forwarded` with `ok`, `database: can start true, pending migrations: none`, the copy and the last runs, and
   `Step preflight: passed.` After `no-go`, the no-go message and `exit 1`. The record in `/migration` (your `$DEMO`)
   is outside the image's repository folder, `/app`.
 

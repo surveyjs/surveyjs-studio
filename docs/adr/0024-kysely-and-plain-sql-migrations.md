@@ -98,5 +98,5 @@ check. Refusing every unknown migration made that a backup restore, losing the w
 - **The rollback path:** after "run" migrations, deploy the previous image tag. After a "refuse" migration, restore the
   backup taken before the deploy ([ADR 0033](0033-hosted-target-stores.md)) and accept the loss of the writes made
   since. Only images that include this change start on a database with an unknown "run" migration, so the first deploy
-  after it still rolls back by backup. This replaces the consequence above that rolling back is refused by design.
+  after it still rolls back by backup when that deploy applied a migration. This replaces the consequence above that rolling back is refused by design.
 - Both editions and both dialects follow the rule.
