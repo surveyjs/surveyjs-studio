@@ -23,7 +23,9 @@ Commands:
   backup [--to <dir>]             Copy the SQLite database and the local files into a new folder
   restore <dir> [--replace]       Restore a backup folder (stop the server first)
   migrate                         Apply the database migrations the database lacks
-  status                          List the applied and the pending database migrations
+  status [--json] [--can-start]   List the applied and the pending database migrations;
+                                  --can-start: exit 0 when this version can start on the
+                                  database, 1 when it would refuse
   seed                            Migrate, then load the shared seed (the golden fixtures)
   s3-bucket create|remove <name>  Create or remove a bucket on an S3 server
   rebase-urls --from <url> --to <url> [--yes]

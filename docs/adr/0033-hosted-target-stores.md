@@ -118,7 +118,8 @@ All in by 2026-11-18:
 - A self-run database makes the SurveyJS team the operator of backups, upgrades and monitoring: hosted Step 8
   documents them in [Operations](../operations.md).
 - After the cutover the app has database migrations, so the server's rollback by image tag needs the rule of hosted
-  Step 10.
+  Step 10: [ADR 0024, changed 2026-11-27](0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations)
+  (the previous image after "run" migrations, the pre-deploy backup after a "refuse" one).
 
 ## Readiness (hosted Step 8, 2026-11-25)
 

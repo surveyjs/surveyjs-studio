@@ -13,13 +13,27 @@ import { scratchDatabase, type ScratchDatabase } from "./scratch-databases.js";
 
 /** Two migrations that work on both dialects; the second has two statements. */
 export const testMigrations: readonly Migration[] = [
-  { version: 1, name: "first", sql: "create table first_table (id integer primary key);" },
+  {
+    version: 1,
+    name: "first",
+    sql: "create table first_table (id integer primary key);",
+    olderVersions: null,
+  },
   {
     version: 2,
     name: "second",
     sql: "create table second_table (id integer primary key);\ninsert into second_table (id) values (7);\n",
+    olderVersions: null,
   },
 ];
+
+/** A third migration, which a newer version has, with the given mark. */
+const third = (olderVersions: Migration["olderVersions"]): Migration => ({
+  version: 3,
+  name: "third",
+  sql: "create table third_table (id integer primary key);",
+  olderVersions,
+});
 
 const tablesOf = async (database: SqlDatabase): Promise<string[]> => {
   const names = (await database.db.introspection.getTables()).map((table) => table.name);
@@ -46,6 +60,24 @@ export function describeMigratorSuite(dialect: SqlDialectName): void {
       const database = openDatabase(scratch.target);
       opened.push(database);
       return database;
+    };
+    /** `schema_migrations` as a build before the older-versions mark wrote it, with these rows. */
+    const tableWithoutMark = async (database: SqlDatabase, rows: readonly Migration[]) => {
+      const appliedAt = dialect === "postgres" ? "timestamptz(3)" : "text";
+      await sql
+        .raw(
+          `create table schema_migrations (version integer primary key, name text not null, applied_at ${appliedAt} not null)`,
+        )
+        .execute(database.db);
+      for (const { version, name } of rows) {
+        await sql`insert into schema_migrations (version, name, applied_at)
+          values (${version}, ${name}, ${"2026-11-01T10:00:00.000Z"})`.execute(database.db);
+      }
+    };
+    const columnsOfSchemaMigrations = async (database: SqlDatabase): Promise<string[]> => {
+      const tables = await database.db.introspection.getTables();
+      const table = tables.find((t) => t.name === "schema_migrations")!;
+      return table.columns.map((column) => column.name).sort();
     };
 
     it("applies the migrations in version order and records them", async () => {
@@ -97,6 +129,110 @@ export function describeMigratorSuite(dialect: SqlDialectName): void {
       expect(status.unknown.map((m) => m.version)).toEqual([2]);
     });
 
+    it("starts on a database with an unknown migration marked run, and warns", async () => {
+      const { scratch, database } = await fresh();
+      await migrate(database, [...testMigrations, third("run")]);
+      const older = reopen(scratch);
+      const warnings: string[] = [];
+      const run = await migrate(older, testMigrations, { warn: (m) => warnings.push(m) });
+      expect(run.applied).toEqual([]);
+      expect(warnings).toEqual([
+        "The database has migration 0003-third, which this version of SurveyJS Studio does not know: a newer version applied it. It is marked older-versions: run, so this version starts on it.",
+      ]);
+      const status = await migrationStatus(older, testMigrations);
+      expect(status.unknown.map((m) => [m.version, m.olderVersions])).toEqual([[3, "run"]]);
+      expect(status.canStart).toBe(true);
+      expect(await tablesOf(older)).toEqual(["first_table", "second_table", "third_table"]);
+    });
+
+    it("refuses an unknown migration marked refuse", async () => {
+      const { scratch, database } = await fresh();
+      await migrate(database, [...testMigrations, third("refuse")]);
+      const older = reopen(scratch);
+      const warnings: string[] = [];
+      const error = await migrate(older, testMigrations, {
+        warn: (m) => warnings.push(m),
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DatabaseTooNewError);
+      expect((error as Error).message).toContain("0003-third");
+      expect(warnings).toEqual([]);
+      const status = await migrationStatus(older, testMigrations);
+      expect(status.unknown.map((m) => [m.version, m.olderVersions])).toEqual([[3, "refuse"]]);
+      expect(status.canStart).toBe(false);
+    });
+
+    it("refuses an unknown migration with no mark (a row written before the column)", async () => {
+      const { database } = await fresh();
+      await tableWithoutMark(database, [...testMigrations, third("run")]);
+      await expect(migrate(database, testMigrations)).rejects.toThrow(DatabaseTooNewError);
+      const status = await migrationStatus(database, testMigrations);
+      expect(status.unknown.map((m) => [m.version, m.olderVersions])).toEqual([[3, null]]);
+      expect(status.canStart).toBe(false);
+      // The refused run changed nothing, the column included.
+      expect(await columnsOfSchemaMigrations(database)).toEqual(["applied_at", "name", "version"]);
+    });
+
+    it("refuses when one of several unknown migrations is not marked run", async () => {
+      const { scratch, database } = await fresh();
+      const fourth: Migration = {
+        version: 4,
+        name: "fourth",
+        sql: "create table fourth_table (id integer primary key);",
+        olderVersions: "refuse",
+      };
+      await migrate(database, [...testMigrations, third("run"), fourth]);
+      const older = reopen(scratch);
+      const error = await migrate(older, testMigrations).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DatabaseTooNewError);
+      expect((error as Error).message).toContain("0004-fourth");
+      expect((await migrationStatus(older, testMigrations)).canStart).toBe(false);
+    });
+
+    it("records older_versions for the migrations it applies", async () => {
+      const { database } = await fresh();
+      // A database an older build migrated: the migrator adds the column; the old row stays unmarked.
+      await tableWithoutMark(database, testMigrations.slice(0, 1));
+      const marked: Migration[] = [
+        testMigrations[0]!,
+        { ...testMigrations[1]!, olderVersions: "run" },
+        third("refuse"),
+      ];
+      const run = await migrate(database, marked);
+      expect(run.applied.map((m) => m.version)).toEqual([2, 3]);
+      expect(await columnsOfSchemaMigrations(database)).toEqual([
+        "applied_at",
+        "name",
+        "older_versions",
+        "version",
+      ]);
+      const status = await migrationStatus(database, marked);
+      expect(status.applied.map((m) => [m.version, m.olderVersions])).toEqual([
+        [1, null],
+        [2, "run"],
+        [3, "refuse"],
+      ]);
+      expect(status.pending).toEqual([]);
+      expect(status.canStart).toBe(true);
+    });
+
+    it("migrationStatus reads a schema_migrations table without the older_versions column", async () => {
+      const { database } = await fresh();
+      await tableWithoutMark(database, testMigrations.slice(0, 1));
+      const status = await migrationStatus(database, testMigrations);
+      expect(status.applied).toEqual([
+        {
+          version: 1,
+          name: "first",
+          appliedAt: "2026-11-01T10:00:00.000Z",
+          olderVersions: null,
+        },
+      ]);
+      expect(status.pending.map((m) => m.version)).toEqual([2]);
+      expect(status.unknown).toEqual([]);
+      expect(status.canStart).toBe(true);
+      expect(await columnsOfSchemaMigrations(database)).toEqual(["applied_at", "name", "version"]);
+    });
+
     it("refuses a recorded migration whose name differs", async () => {
       const { database } = await fresh();
       await migrate(database, testMigrations.slice(0, 1));
@@ -109,7 +245,12 @@ export function describeMigratorSuite(dialect: SqlDialectName): void {
 
     it("rolls the whole run back when a migration fails", async () => {
       const { database } = await fresh();
-      const broken: Migration = { version: 3, name: "broken", sql: "create table oops (;" };
+      const broken: Migration = {
+        version: 3,
+        name: "broken",
+        sql: "create table oops (;",
+        olderVersions: null,
+      };
       await expect(migrate(database, [...testMigrations, broken])).rejects.toThrow();
       expect(await tablesOf(database)).toEqual([]);
       expect((await migrationStatus(database, testMigrations)).applied).toEqual([]);

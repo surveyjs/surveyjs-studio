@@ -1,7 +1,14 @@
 import { sql } from "kysely";
 import type { AccountNoticesSetting, AppConfig } from "../config.js";
 import { openDatabase, type SqlDatabase } from "../sql/database.js";
-import { DatabaseTooNewError, migrate, migrationStatus, type Migration } from "../sql/migrator.js";
+import {
+  DatabaseTooNewError,
+  migrate,
+  migrationStatus,
+  refusingMigrations,
+  unknownMigrationsWarning,
+  type Migration,
+} from "../sql/migrator.js";
 import { openByteStore, type ByteStore } from "../bytes/index.js";
 import { createSqlCredentialStore } from "../sql/credential-store.js";
 import { createSqlInvitationStore } from "../sql/invitation-store.js";
@@ -48,7 +55,9 @@ export class PendingMigrationsError extends Error {
  * Opens the configured database and brings its schema up to date (the migrations run at
  * start-up), then builds the provider set. With READ_ONLY=true nothing is migrated: pending
  * migrations refuse the start (PendingMigrationsError). A database a newer version migrated is
- * refused either way (DatabaseTooNewError). The database is closed when the start is refused.
+ * refused either way (DatabaseTooNewError), unless every migration this version does not know is
+ * marked `older-versions: run`: then it starts and logs a warning naming them. The database is
+ * closed when the start is refused.
  */
 export async function openSqlProviders(
   config: AppConfig,
@@ -61,13 +70,16 @@ export async function openSqlProviders(
     onConnectionError: (code) =>
       logger?.warn({ code }, "A database connection was closed; the next query opens a new one."),
   });
+  const warn = (message: string) => logger?.warn({}, message);
   try {
     if (config.readOnly) {
       const status = await migrationStatus(database);
-      if (status.unknown.length > 0) throw new DatabaseTooNewError(status.unknown[0]!);
+      const refusing = refusingMigrations(status);
+      if (refusing.length > 0) throw new DatabaseTooNewError(refusing[0]!);
       if (status.pending.length > 0) throw new PendingMigrationsError(status.pending);
+      if (status.unknown.length > 0) warn(unknownMigrationsWarning(status.unknown));
     } else {
-      await migrate(database);
+      await migrate(database, undefined, { warn });
     }
   } catch (error) {
     await database.close();

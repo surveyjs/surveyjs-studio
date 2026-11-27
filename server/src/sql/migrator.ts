@@ -6,11 +6,21 @@ import type { SqlDatabase, SqlDialectName } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
 import { isoOf } from "./values.js";
 
+/**
+ * Whether older versions still run on the database after a migration (ADR 0024, changed
+ * 2026-11-27): `run` for an additive one (new tables, new nullable or defaulted columns, new
+ * indexes), `refuse` for anything an older version would misread. No mark (null) counts as
+ * `refuse`: 0001–0012, and rows written before `schema_migrations` had the column.
+ */
+export type OlderVersions = "run" | "refuse";
+
 /** One plain-SQL migration file, `NNNN-name.sql` (ADR 0024). */
 export interface Migration {
   readonly version: number;
   readonly name: string;
   readonly sql: string;
+  /** The file's `-- older-versions:` header line. */
+  readonly olderVersions: OlderVersions | null;
 }
 
 export interface AppliedMigration {
@@ -18,14 +28,19 @@ export interface AppliedMigration {
   readonly name: string;
   /** ISO 8601 UTC. */
   readonly appliedAt: string;
+  /** As recorded when it was applied. */
+  readonly olderVersions: OlderVersions | null;
 }
 
 export interface MigrationStatus {
+  /** Every migration `schema_migrations` records, the unknown ones included. */
   readonly applied: readonly AppliedMigration[];
   /** Known to this version, not applied yet: the next start (or `db:migrate`) applies them. */
   readonly pending: readonly Migration[];
   /** Applied, but unknown to this version: a newer version migrated the database. */
   readonly unknown: readonly AppliedMigration[];
+  /** This version starts on the database: nothing is unknown, or every unknown one is `run`. */
+  readonly canStart: boolean;
 }
 
 export interface MigrationRun {
@@ -55,6 +70,35 @@ export class MigrationMismatchError extends Error {
 const pad = (version: number): string => String(version).padStart(4, "0");
 const label = (m: { version: number; name: string }): string => `${pad(m.version)}-${m.name}`;
 
+/** The unknown migrations that keep this version from starting: every one not marked `run`. */
+export const refusingMigrations = (status: MigrationStatus): AppliedMigration[] =>
+  status.unknown.filter((m) => m.olderVersions !== "run");
+
+/** What a start logs on a database whose unknown migrations are all marked `run`. */
+export function unknownMigrationsWarning(unknown: readonly AppliedMigration[]): string {
+  const one = unknown.length === 1;
+  return `The database has migration${one ? "" : "s"} ${unknown.map(label).join(", ")}, which this version of SurveyJS Studio does not know: a newer version applied ${one ? "it" : "them"}. ${one ? "It is" : "They are"} marked older-versions: run, so this version starts on ${one ? "it" : "them"}.`;
+}
+
+const MARK = /^\s*--\s*older-versions:\s*(run|refuse)\s*$/;
+
+/**
+ * The mark of a migration file: a `-- older-versions: run` or `-- older-versions: refuse` line
+ * anywhere in the comment block before the first statement. Null without one.
+ */
+export function olderVersionsOf(text: string): OlderVersions | null {
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    if (!/^\s*--/.test(line)) return null;
+    const match = MARK.exec(line);
+    if (match) return match[1] as OlderVersions;
+  }
+  return null;
+}
+
+const asOlderVersions = (value: unknown): OlderVersions | null =>
+  value === "run" || value === "refuse" ? value : null;
+
 /** `server/sql`: one folder per dialect. */
 const MIGRATIONS_ROOT = fileURLToPath(new URL("../../sql/", import.meta.url));
 
@@ -68,10 +112,12 @@ export function loadMigrations(dialect: SqlDialectName, root = MIGRATIONS_ROOT):
     .map((file) => {
       const match = FILE_NAME.exec(file);
       if (!match) throw new Error(`Migration file names are NNNN-name.sql: ${file}`);
+      const text = readFileSync(join(folder, file), "utf8");
       return {
         version: Number(match[1]),
         name: match[2]!,
-        sql: readFileSync(join(folder, file), "utf8"),
+        sql: text,
+        olderVersions: olderVersionsOf(text),
       };
     })
     .sort((a, b) => a.version - b.version);
@@ -110,19 +156,25 @@ const createTable = (dialect: SqlDialectName) =>
   sql.raw(
     `create table if not exists schema_migrations (version integer primary key, name text not null, applied_at ${
       dialect === "postgres" ? "timestamptz(3)" : "text"
-    } not null)`,
+    } not null, older_versions text)`,
   );
 
+/** A database an older build migrated has `schema_migrations` without `older_versions`. */
+async function addOlderVersionsColumn(db: Kysely<DatabaseSchema>): Promise<void> {
+  const tables = await db.introspection.getTables();
+  const table = tables.find((t) => t.name === "schema_migrations");
+  if (table?.columns.some((column) => column.name === "older_versions")) return;
+  await sql`alter table schema_migrations add column older_versions text`.execute(db);
+}
+
+/** Reads `schema_migrations` with or without the `older_versions` column (`select *`). */
 async function readApplied(db: Kysely<DatabaseSchema>): Promise<AppliedMigration[]> {
-  const rows = await db
-    .selectFrom("schema_migrations")
-    .select(["version", "name", "applied_at"])
-    .orderBy("version")
-    .execute();
+  const rows = await db.selectFrom("schema_migrations").selectAll().orderBy("version").execute();
   return rows.map((row) => ({
     version: Number(row.version),
     name: row.name,
     appliedAt: isoOf(row.applied_at),
+    olderVersions: asOlderVersions(row.older_versions),
   }));
 }
 
@@ -132,16 +184,21 @@ function compare(
 ): MigrationStatus {
   const known = new Map(migrations.map((m) => [m.version, m]));
   const done = new Set(applied.map((m) => m.version));
+  const unknown = applied.filter((m) => !known.has(m.version));
   return {
     applied,
     pending: [...migrations]
       .filter((m) => !done.has(m.version))
       .sort((a, b) => a.version - b.version),
-    unknown: applied.filter((m) => !known.has(m.version)),
+    unknown,
+    canStart: unknown.every((m) => m.olderVersions === "run"),
   };
 }
 
-/** Which migrations the database has, and which it lacks. Writes nothing. */
+/**
+ * Which migrations the database has, and which it lacks. Writes nothing; also reads a
+ * `schema_migrations` an older build wrote (without `older_versions`).
+ */
 export async function migrationStatus(
   database: SqlDatabase,
   migrations: readonly Migration[] = loadMigrations(database.dialect),
@@ -155,12 +212,16 @@ export async function migrationStatus(
  * Applies the pending migrations in version order, all in one transaction under the migrator's
  * lock (SQLite: `BEGIN IMMEDIATE`; PostgreSQL: an advisory transaction lock), so two servers
  * starting together apply each migration once and a failure leaves the database as it was.
- * Refuses a database a newer version migrated (DatabaseTooNewError) and a recorded migration whose
- * name differs (MigrationMismatchError), before it changes anything.
+ * Before it changes anything it refuses a database a newer version migrated with a migration not
+ * marked `run` (DatabaseTooNewError), and a recorded migration whose name differs
+ * (MigrationMismatchError). With only `run`-marked unknown migrations it goes on and, after the
+ * commit, calls `options.warn` naming them. It adds `older_versions` to `schema_migrations` when
+ * missing and records each applied migration's mark there.
  */
 export async function migrate(
   database: SqlDatabase,
   migrations: readonly Migration[] = loadMigrations(database.dialect),
+  options: { readonly warn?: (message: string) => void } = {},
 ): Promise<MigrationRun> {
   return database.db.connection().execute(async (db) => {
     if (database.dialect === "sqlite") {
@@ -169,14 +230,19 @@ export async function migrate(
       await sql`begin`.execute(db);
       await sql`select pg_advisory_xact_lock(${POSTGRES_LOCK_KEY})`.execute(db);
     }
+    let status: MigrationStatus;
     try {
       await createTable(database.dialect).execute(db);
-      const status = compare(await readApplied(db), migrations);
-      if (status.unknown.length > 0) throw new DatabaseTooNewError(status.unknown[0]!);
+      await addOlderVersionsColumn(db);
+      status = compare(await readApplied(db), migrations);
+      const refusing = refusingMigrations(status);
+      if (refusing.length > 0) throw new DatabaseTooNewError(refusing[0]!);
       const known = new Map(migrations.map((m) => [m.version, m]));
       for (const recorded of status.applied) {
-        const migration = known.get(recorded.version)!;
-        if (migration.name !== recorded.name) throw new MigrationMismatchError(recorded, migration);
+        const migration = known.get(recorded.version);
+        if (migration && migration.name !== recorded.name) {
+          throw new MigrationMismatchError(recorded, migration);
+        }
       }
       for (const migration of status.pending) {
         for (const statement of splitStatements(migration.sql)) {
@@ -188,14 +254,16 @@ export async function migrate(
             version: migration.version,
             name: migration.name,
             applied_at: new Date().toISOString(),
+            older_versions: migration.olderVersions,
           })
           .execute();
       }
       await sql`commit`.execute(db);
-      return { applied: status.pending };
     } catch (error) {
       await sql`rollback`.execute(db);
       throw error;
     }
+    if (status.unknown.length > 0) options.warn?.(unknownMigrationsWarning(status.unknown));
+    return { applied: status.pending };
   });
 }

@@ -73,3 +73,30 @@ version; writes nothing) and `pnpm seed` (migrate, then load the shared seed).
 - Rolling back to an older image after a migration is refused by design. The rollback path is a restore of the backup
   taken before the upgrade (operations).
 - Another database (S39) is added as a Kysely dialect, a folder of migration files and the same provider suite.
+
+## Changed 2026-11-27: older versions run on additive migrations
+
+Hosted Step 10 (the cutover kit) needs a deploy to go back to the previous image when the new one fails its health
+check. Refusing every unknown migration made that a backup restore, losing the writes made since. Changed to:
+
+- **Every migration after 0012 declares whether older versions still run on it**, with a line in the comment block at
+  the top of both SQL files: `-- older-versions: run` or `-- older-versions: refuse`. "run" means additive only: new
+  tables, new nullable or defaulted columns, new indexes; nothing an older version reads is dropped, renamed or changed
+  in meaning. Anything else is "refuse". `server/src/sql/migrations.test.ts` fails for a migration after 0012 without
+  the line, or with different values in the two dialects. 0001–0012 stay unchanged, without a mark.
+- **`schema_migrations` gains `older_versions`** (nullable text). The migrator adds the column itself, in its
+  transaction, when it is missing, and records each migration's mark as it applies it. A row without a mark (0001–0012,
+  and rows written before the column) counts as "refuse". `db:status` reads the table with or without the column.
+- **Start-up** (and `db:migrate`) refuses (`DatabaseTooNewError`) only when an applied migration it does not know is not
+  marked "run". With only "run" migrations unknown it starts, applies nothing for them and logs a warning naming them.
+  The same rule holds with `READ_ONLY=true`.
+- **`db:status`** (`surveyjs-studio status`) shows each newer version's migration with its mark, and gains `--json`
+  (the applied, pending and unknown migrations, each with its mark, and `canStart`) and `--can-start` (one line saying
+  whether this version starts on the database and why; exit 0 when it does, 1 when it would refuse or on a database
+  error). Deploy scripts run it with the image they are about to go back to. An image older than this change answers
+  `--can-start` as an unknown argument (exit 2).
+- **The rollback path:** after "run" migrations, deploy the previous image tag. After a "refuse" migration, restore the
+  backup taken before the deploy ([ADR 0033](0033-hosted-target-stores.md)) and accept the loss of the writes made
+  since. Only images that include this change start on a database with an unknown "run" migration, so the first deploy
+  after it still rolls back by backup. This replaces the consequence above that rolling back is refused by design.
+- Both editions and both dialects follow the rule.

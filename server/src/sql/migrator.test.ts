@@ -40,10 +40,14 @@ describe("loadMigrations", () => {
   };
 
   it("reads NNNN-name.sql files in version order", () => {
-    const root = folder({ "0002-b.sql": "select 2;", "0001-a.sql": "select 1;", "README.md": "" });
+    const root = folder({
+      "0002-b.sql": "-- older-versions: run\nselect 2;",
+      "0001-a.sql": "select 1;",
+      "README.md": "",
+    });
     expect(loadMigrations("sqlite", root)).toEqual([
-      { version: 1, name: "a", sql: "select 1;" },
-      { version: 2, name: "b", sql: "select 2;" },
+      { version: 1, name: "a", sql: "select 1;", olderVersions: null },
+      { version: 2, name: "b", sql: "-- older-versions: run\nselect 2;", olderVersions: "run" },
     ]);
   });
 

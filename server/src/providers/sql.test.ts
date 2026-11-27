@@ -128,6 +128,39 @@ describe("createProviders with STORAGE_PROVIDER=sqlite", () => {
     await providers.close();
   });
 
+  it("starts, writable or read-only, on a database with a newer version's run-marked migration, and warns", async () => {
+    const { config, path } = configFor();
+    await (await createProviders(config)).close();
+    const database = openDatabase({ dialect: "sqlite", path });
+    await database.db
+      .insertInto("schema_migrations")
+      .values({
+        version: 9999,
+        name: "future",
+        applied_at: new Date().toISOString(),
+        older_versions: "run",
+      })
+      .execute();
+    await database.close();
+    const readOnly = loadConfig({
+      IDENTITY_PROVIDER: "dev",
+      STORAGE_PROVIDER: "sqlite",
+      SQLITE_PATH: path,
+      FILES_PATH: join(dirname(path), "files"),
+      READ_ONLY: "true",
+    });
+    for (const each of [config, readOnly]) {
+      const warnings: string[] = [];
+      const providers = await createProviders(each, {
+        logger: { warn: (_details, message) => warnings.push(message) },
+      });
+      await providers.close();
+      expect(warnings).toEqual([
+        "The database has migration 9999-future, which this version of SurveyJS Studio does not know: a newer version applied it. It is marked older-versions: run, so this version starts on it.",
+      ]);
+    }
+  });
+
   it("refuses a database a newer version migrated", async () => {
     const { config, path } = configFor();
     await (await createProviders(config)).close();
