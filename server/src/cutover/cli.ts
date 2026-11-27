@@ -17,8 +17,8 @@ export const USAGE = `Usage: pnpm cutover --settings <file> --record <file> [--r
 
 The cutover window, step by step: preflight, freeze, delta and reconcile, verify, integrity
 checks, then go or no-go. Each step shows what it will do and runs after you type y; no-go is
-offered at every step. Server commands run through CUTOVER_REMOTE (for example an ssh command),
-or here when it is empty.
+offered at every step, go only after the freeze is checked once more. Server commands run
+through CUTOVER_REMOTE (for example an ssh command), or here when it is empty.
 
 Options:
   --settings <file>   The CUTOVER_* settings (read from the file only; see the hosted cutover

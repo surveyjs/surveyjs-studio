@@ -43,10 +43,8 @@ const greenStatus = (): MigrateStatus => ({
       options: [],
     },
   },
+  schema: { pending: [], canStart: true },
 });
-
-const dbStatus = (over: Record<string, unknown> = {}) =>
-  JSON.stringify({ applied: [], pending: [], unknown: [], canStart: true, ...over });
 
 const ok = (stdout = ""): CommandResult => ({
   exitCode: 0,
@@ -58,10 +56,11 @@ const ok = (stdout = ""): CommandResult => ({
 const okChecks = (...names: string[]): CheckResult[] =>
   names.map((name) => ({ name, ok: true, detail: `${name} fine` }));
 
-type CommandKey = "status" | "migrate-hosted status" | "delta" | "reconcile" | "verify";
+type CommandKey = "migrate-hosted status" | "delta" | "reconcile" | "verify";
 
+/** Every command the cutover runs on the server is a `migrate-hosted` one. */
 function keyOf(args: readonly string[]): CommandKey {
-  if (args[0] === "status") return "status";
+  if (args[0] !== "migrate-hosted") throw new Error(`unexpected command: ${args.join(" ")}`);
   return (args[1] === "status" ? "migrate-hosted status" : args[1]) as CommandKey;
 }
 
@@ -110,7 +109,6 @@ function harness(options: Options) {
     return list[Math.min(index, list.length - 1)]!;
   };
   const defaults: Record<CommandKey, CommandResult> = {
-    status: ok(dbStatus()),
     "migrate-hosted status": ok(JSON.stringify(greenStatus())),
     delta: ok("delta: 3 surveys copied"),
     reconcile: ok("reconcile: 0 removed"),
@@ -255,6 +253,7 @@ describe("runCutover", () => {
   });
 
   it("preflight refuses a pending migration, a failed health check or a running command", async () => {
+    const schema = (value: unknown) => ok(JSON.stringify({ ...greenStatus(), schema: value }));
     const running = {
       ...greenStatus(),
       running: {
@@ -265,19 +264,62 @@ describe("runCutover", () => {
         renewedAt: iso(START - 1000),
       },
     };
-    const cases: Options[] = [
-      { answers: [], results: { status: [ok(dbStatus({ pending: [{ version: 13 }] }))] } },
-      { answers: [], results: { status: [ok(dbStatus({ canStart: false }))] } },
-      {
-        answers: [],
-        health: [[{ name: "health:studio", ok: false, detail: "GET /healthz -> 503" }]],
-      },
-      { answers: [], results: { "migrate-hosted status": [ok(JSON.stringify(running))] } },
+    const cases: [Options, string][] = [
+      [
+        {
+          answers: [],
+          results: {
+            "migrate-hosted status": [
+              schema({ pending: [{ version: 13, name: "next" }], canStart: true }),
+            ],
+          },
+        },
+        "the new database has pending migrations",
+      ],
+      [
+        {
+          answers: [],
+          results: { "migrate-hosted status": [schema({ pending: [], canStart: false })] },
+        },
+        "this version would refuse to start on the new database",
+      ],
+      [
+        {
+          answers: [],
+          health: [[{ name: "health:studio", ok: false, detail: "GET /healthz -> 503" }]],
+        },
+        "a health check failed",
+      ],
+      [
+        { answers: [], results: { "migrate-hosted status": [ok(JSON.stringify(running))] } },
+        "migrate-hosted delta is running",
+      ],
     ];
-    for (const options of cases) {
+    for (const [options, why] of cases) {
       const h = harness({ ...options, answers: ["y", "no-go"] });
       expect(await h.run()).toBe(1);
       expect(h.steps().map((s) => s.outcome)).toEqual(["failed"]);
+      expect(h.out).toContain(`refused: ${why}`);
+    }
+  });
+
+  it("preflight refuses a status with no schema state or a malformed one, never skips it", async () => {
+    const withoutSchema: Partial<MigrateStatus> = greenStatus();
+    delete withoutSchema.schema;
+    for (const status of [
+      withoutSchema,
+      { ...greenStatus(), schema: null },
+      { ...greenStatus(), schema: { pending: "none", canStart: true } },
+      { ...greenStatus(), schema: { pending: [], canStart: "yes" } },
+    ]) {
+      const h = harness({
+        answers: ["y", "no-go"],
+        results: { "migrate-hosted status": [ok(JSON.stringify(status))] },
+      });
+      expect(await h.run()).toBe(1);
+      expect(h.steps().map((s) => [s.step, s.outcome])).toEqual([["preflight", "failed"]]);
+      expect(h.out).toContain("refused: migrate-hosted status shows no schema state");
+      expect(h.decision()).toMatchObject({ decision: "no-go", atStep: "preflight" });
     }
   });
 
@@ -378,6 +420,14 @@ describe("runCutover", () => {
     ]);
     expect(h.record.entries()[0]).toMatchObject({ kind: "start" });
     expect(h.decision()).toMatchObject({ decision: "go", atStep: "decision" });
+    // The schema state comes from migrate-hosted status: no other command runs on the server.
+    expect(h.calls.every((c) => c.args[0] === "migrate-hosted")).toBe(true);
+    // The freeze is checked once more just before the decision, and the summary shows it.
+    expect(h.checkCalls.filter((c) => c === "freeze")).toHaveLength(2);
+    expect(h.checkCalls.at(-1)).toBe("freeze");
+    const evidence = h.out.slice(h.out.indexOf("Evidence of each step:"));
+    expect(evidence).toContain("freeze checked again before the decision");
+    expect(evidence).toContain("freeze:old-service-stopped | ok");
     expect(h.out).toContain("take a full database backup on the new server");
     expect(h.out).toContain("switch both host names (studio and api)");
     // The summary shows each step's evidence before the decision.
@@ -393,7 +443,6 @@ describe("runCutover", () => {
       resume: true,
     });
     expect(await h.run()).toBe(1);
-    expect(h.calls.map((c) => c.key)).not.toContain("status");
     expect(h.checkCalls).toEqual(["freeze"]);
     expect(h.calls.map((c) => c.key)).toContain("delta");
     expect(h.record.entries().filter((e) => e.kind === "start")).toHaveLength(1);
@@ -427,6 +476,51 @@ describe("runCutover", () => {
     const delta = h.calls.find((c) => c.key === "delta");
     expect(delta!.at).toBeGreaterThanOrEqual(newFreeze + MARKS_MARGIN_MS);
     expect(h.decision()).toMatchObject({ atStep: "verify" });
+  });
+
+  const lifted: CheckResult[] = [
+    { name: "freeze:read-only", ok: false, detail: "today's Studio /config readOnly is false" },
+    { name: "freeze:old-service-stopped", ok: true, detail: "stopped" },
+  ];
+  const tail = (h: ReturnType<typeof harness>, from: number) =>
+    h.record
+      .entries()
+      .slice(from)
+      .map((e) => (e.kind === "step" ? `${e.step}:${e.outcome}` : e.kind));
+  const offeredGo = (h: ReturnType<typeof harness>) => h.asked.includes("Type go or no-go: ");
+
+  it("a freeze lifted before the decision goes back to the freeze step, never offers go", async () => {
+    const h = harness({
+      answers: ["y", "y", "y", "y", "y", "no-go"],
+      freeze: [okChecks("freeze:read-only", "freeze:old-service-stopped"), lifted],
+    });
+    expect(await h.run()).toBe(1);
+    expect(offeredGo(h)).toBe(false);
+    expect(h.out).toMatch(/freeze was lifted/);
+    expect(tail(h, 0).slice(-3)).toEqual(["integrity:passed", "freeze:failed", "decision"]);
+    const failed = h.steps().at(-1)!;
+    expect(failed.evidence.checks).toEqual(lifted);
+    expect(failed.evidence.lines).toContain("checked again before the decision");
+    expect(h.asked.at(-1)).toBe("Type y to run it, or no-go to stop the cutover: ");
+    expect(h.decision()).toMatchObject({ decision: "no-go", atStep: "freeze" });
+  });
+
+  it("resume at the decision with a lifted freeze goes back to the freeze step, never offers go", async () => {
+    const entries = passedBefore("decision");
+    const h = harness({ answers: ["no-go"], entries, resume: true, freeze: [lifted] });
+    expect(await h.run()).toBe(1);
+    expect(h.checkCalls).toEqual(["freeze"]);
+    expect(offeredGo(h)).toBe(false);
+    expect(h.asked).toEqual(["Type y to run it, or no-go to stop the cutover: "]);
+    expect(tail(h, entries.length)).toEqual(["freeze:failed", "decision"]);
+    expect(h.decision()).toMatchObject({ decision: "no-go", atStep: "freeze" });
+  });
+
+  it("resume at the decision checks the freeze once more before offering go", async () => {
+    const h = harness({ answers: ["go"], entries: passedBefore("decision"), resume: true });
+    expect(await h.run()).toBe(0);
+    expect(h.checkCalls).toEqual(["freeze"]);
+    expect(h.decision()).toMatchObject({ decision: "go", atStep: "decision" });
   });
 
   it("resume waits while status shows a running delta", async () => {

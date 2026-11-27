@@ -22,7 +22,10 @@ const ORDER: readonly StepName[] = [
   "decision",
 ];
 
-/** The steps `--resume` re-checks the freeze before (a lifted freeze goes back to `freeze`). */
+/**
+ * The steps `--resume` re-checks the freeze before (a lifted freeze goes back to `freeze`). The
+ * decision is not among them: every run checks the freeze just before it offers go.
+ */
 const RECHECK_FREEZE: readonly StepName[] = ["delta-reconcile", "verify", "integrity"];
 
 /** The deltas run daily: an older last read of the source asks the operator to type `continue`. */
@@ -83,8 +86,8 @@ type Collector = {
 
 const PLANS: Record<StepName, string> = {
   preflight:
-    "Step 1 of 6, preflight: on the server, surveyjs-studio status (no pending migration) and " +
-    "migrate-hosted status (the copy finished, a green verify --full since, nothing running); " +
+    "Step 1 of 6, preflight: on the server, migrate-hosted status on the target (no pending " +
+    "schema migration, the copy finished, a green verify --full since, nothing running); " +
     "over HTTP, Studio's /healthz, the bridge and a forwarded path. Reads only.",
   freeze:
     "Step 2 of 6, freeze. First, by hand: set READ_ONLY on today's Studio and stop the old " +
@@ -98,7 +101,7 @@ const PLANS: Record<StepName, string> = {
     "Step 5 of 6, integrity checks over HTTP on the test host names: the test account's " +
     "surveys and results, a write cycle on a new test survey (deleted afterwards), the " +
     "bridge with the migrated access key, the public run page and public results.",
-  decision: "Step 6 of 6: go or no-go.",
+  decision: "Step 6 of 6: go or no-go (the freeze was checked once more just now).",
 };
 
 const errorText = (error: unknown): string =>
@@ -122,6 +125,24 @@ function lastRunLine(command: string, run: LastRun | undefined, status: MigrateS
   return holds
     ? `last ${command}: did not finish (its lease is stale: that run stopped), started ${run.startedAt}`
     : `last ${command}: did not finish, started ${run.startedAt}`;
+}
+
+const migrationLabel = (m: { version: number; name: string }): string =>
+  `${String(m.version).padStart(4, "0")}-${m.name}`;
+
+/** `status`'s schema state, or null when it is missing or malformed (never skipped: refused). */
+function schemaOf(value: unknown): MigrateStatus["schema"] | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { pending, canStart } = value as Record<string, unknown>;
+  if (!Array.isArray(pending) || typeof canStart !== "boolean") return null;
+  const wellFormed = pending.every(
+    (m: unknown) =>
+      typeof m === "object" &&
+      m !== null &&
+      typeof (m as Record<string, unknown>).version === "number" &&
+      typeof (m as Record<string, unknown>).name === "string",
+  );
+  return wellFormed ? { pending: pending as MigrateStatus["schema"]["pending"], canStart } : null;
 }
 
 /** Runs the cutover from the record's next step. 0 after go, 1 after no-go or a stop, 2 refused. */
@@ -358,23 +379,6 @@ export async function runCutover(
   const steps: Record<RunStep, (c: Collector) => Promise<Outcome>> = {
     async preflight(c) {
       const problems: string[] = [];
-      const db = await readJson<{ pending?: unknown; canStart?: unknown }>(
-        "surveyjs-studio status",
-        ["status", "--env-file", settings.targetEnv, "--json"],
-      );
-      if (db.kind === "lost") return "interrupted";
-      if (db.kind === "failed") {
-        problems.push(db.why);
-      } else {
-        const pending = Array.isArray(db.value.pending) ? db.value.pending.length : null;
-        const canStart = db.value.canStart === true;
-        c.note(`database: can start ${canStart}, pending migrations ${pending ?? "unknown"}`);
-        if (!canStart) problems.push("this version would refuse to start on the new database");
-        if (pending !== 0) {
-          problems.push("the new database has pending migrations: run surveyjs-studio migrate");
-        }
-      }
-
       const health = await safeChecks("health", () => deps.checks.checkHealth(settings));
       if (!c.check(health)) problems.push("a health check failed");
 
@@ -385,6 +389,22 @@ export async function runCutover(
         problems.push(read.why);
       } else {
         status = read.value;
+        // The schema of the --target database, as migrate-hosted reads it (never the environment's).
+        const schema = schemaOf(status.schema);
+        if (schema === null) {
+          problems.push(
+            "migrate-hosted status shows no schema state (an image older than this script?)",
+          );
+        } else {
+          const pending = schema.pending.map(migrationLabel).join(", ") || "none";
+          c.note(`database: can start ${schema.canStart}, pending migrations: ${pending}`);
+          if (!schema.canStart) {
+            problems.push("this version would refuse to start on the new database");
+          }
+          if (schema.pending.length > 0) {
+            problems.push("the new database has pending migrations: run surveyjs-studio migrate");
+          }
+        }
         const { copyComplete, fullVerify, marks, running } = status;
         c.note(`copy finished: ${copyComplete?.at ?? "no"}`);
         c.note(`last green verify --full: ${fullVerify?.at ?? "none"}`);
@@ -521,7 +541,25 @@ export async function runCutover(
     return 1;
   };
 
-  const summary = (): void => {
+  /**
+   * Checks the freeze again (`when` says why). Lifted: recorded as a failed freeze step, which
+   * sends the run back to the freeze step, and null; held: the checks.
+   */
+  const recheckFreeze = async (when: string): Promise<CheckResult[] | null> => {
+    const startedAt = at();
+    const c = collector();
+    c.note(`checked again ${when}`);
+    const results = await safeChecks("freeze", () => deps.checks.checkFreeze(settings));
+    if (c.check(results)) return results;
+    appendStep("freeze", startedAt, "failed", c.evidence());
+    say(
+      "The freeze was lifted: back to the freeze step (a new freeze time and a new margin; " +
+        "delta and reconcile run again).",
+    );
+    return null;
+  };
+
+  const summary = (freeze: readonly CheckResult[]): void => {
     say("Evidence of each step:");
     for (const step of ORDER.slice(0, -1)) {
       const entry = [...record.entries()]
@@ -536,27 +574,26 @@ export async function runCutover(
         say(`    ${check.name} | ${check.ok ? "ok" : "FAILED"} | ${check.detail}`);
       }
     }
+    say("- freeze checked again before the decision: held");
+    for (const check of freeze) {
+      say(`    ${check.name} | ${check.ok ? "ok" : "FAILED"} | ${check.detail}`);
+    }
   };
 
   if (options.resume && RECHECK_FREEZE.includes(first)) {
     say(`Resuming at ${first}: checking the freeze again.`);
-    const startedAt = at();
-    const c = collector();
-    c.note(`checked again on --resume, before ${first}`);
-    if (!c.check(await safeChecks("freeze", () => deps.checks.checkFreeze(settings)))) {
-      appendStep("freeze", startedAt, "failed", c.evidence());
-      say(
-        "The freeze was lifted since the last run: back to the freeze step (a new freeze time " +
-          "and a new margin; delta and reconcile run again).",
-      );
-    }
+    await recheckFreeze(`on --resume, before ${first}`);
   }
 
   for (;;) {
     const step = nextStep(record.entries());
     if (step === "closed") return 2;
     if (step === "decision") {
-      summary();
+      // Go is never offered on a lifted freeze, in a continuous run or a resumed one.
+      say("Before the decision: checking the freeze again.");
+      const freeze = await recheckFreeze("before the decision");
+      if (freeze === null) continue;
+      summary(freeze);
       say(PLANS.decision);
       const answer = await askFor("Type go or no-go: ", ["go", "no-go"]);
       if (answer === null) return stopped();

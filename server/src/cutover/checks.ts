@@ -172,10 +172,11 @@ export async function runIntegrityChecks(
   );
 
   // The write cycle: once the survey exists, the delete is always attempted.
+  const testName = `Cutover check ${new Date().toISOString()}`;
   const created = await http.call(`${api}/surveys`, {
     method: "POST",
     headers: jsonHeaders,
-    body: JSON.stringify({ name: `Cutover check ${new Date().toISOString()}` }),
+    body: JSON.stringify({ name: testName }),
   });
   const createdBody = created.kind === "answer" ? parseJson(created.text) : undefined;
   const surveyId =
@@ -184,7 +185,13 @@ export async function runIntegrityChecks(
   add(
     "integrity:create",
     createdOk,
-    createdOk ? `POST /surveys -> 201 (${surveyId})` : describe("POST /surveys", created),
+    createdOk
+      ? `POST /surveys -> 201 (${surveyId})`
+      : describe("POST /surveys", created) +
+          // The server may have created it all the same (a timeout, a lost answer).
+          (surveyId === undefined
+            ? `; if a survey named \`${testName}\` exists, remove it by hand`
+            : ""),
   );
   if (surveyId === undefined) {
     for (const name of ["definition", "post", "read-back", "delete"]) {

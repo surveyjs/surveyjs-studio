@@ -177,13 +177,18 @@ export interface MigrateStatus {
   /** The running command's lease is stale: that run stopped, and the next run takes it over. */
   stale: boolean;
   last: Partial<Record<LastCommand, LastRun>>;
+  /**
+   * The target database's schema as this version sees it (`migrationStatus`, read from the
+   * `--target` database): the migrations it would apply, and whether it starts on the database.
+   */
+  schema: { pending: { version: number; name: string }[]; canStart: boolean };
 }
 
-/** Reads the target's state as `status` shows it; writes nothing. */
+/** Reads the target's migration state as `status` shows it (all but the schema); writes nothing. */
 export async function readMigrateStatus(
   state: MigrationState,
   now: Date = new Date(),
-): Promise<MigrateStatus> {
+): Promise<Omit<MigrateStatus, "schema">> {
   const copy = await state.get<{ at: string }>(COPY_COMPLETE);
   const marks = await state.get<HighWaterMarks>("marks");
   const verify = await state.get<{ at: string }>(FULL_VERIFY);

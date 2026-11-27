@@ -81,7 +81,6 @@ let userFiles: {
 }[] = [];
 const folders: string[] = [];
 const closers: (() => Promise<unknown>)[] = [];
-let savedStorageProvider: string | undefined;
 let todayStudioUrl = "";
 let oldServiceUrl = "";
 let demoapiUrl = "";
@@ -403,11 +402,6 @@ beforeAll(async () => {
   // whole-second Date header).
   const replicaWrittenBy = Math.max(Date.now(), (await storageClock()) + 1000);
 
-  // On the server the environment is the new Studio's; here the child commands inherit the test
-  // run's, whose STORAGE_PROVIDER (the replica's) would win over `status --env-file`'s.
-  savedStorageProvider = process.env.STORAGE_PROVIDER;
-  delete process.env.STORAGE_PROVIDER;
-
   for await (const row of tokens.listEntities<Record<string, unknown>>()) {
     tokenRows.push(
       Object.fromEntries(
@@ -467,7 +461,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const close of closers.reverse()) await close().catch(() => undefined);
-  if (savedStorageProvider !== undefined) process.env.STORAGE_PROVIDER = savedStorageProvider;
   for (const row of tokenRows) {
     await tokens.upsertEntity(row as { partitionKey: string; rowKey: string }, "Replace");
   }

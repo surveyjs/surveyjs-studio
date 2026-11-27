@@ -278,6 +278,32 @@ describe("runIntegrityChecks", () => {
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
+  it("a failed or timed-out create names the test survey to look for and remove by hand", async () => {
+    for (const failure of ["answer", "timeout"] as const) {
+      const world: World = { deleted: [] };
+      const inner = integrityStub(world);
+      let name: string | undefined;
+      const failing = (async (input: string | URL, init?: RequestInit) => {
+        const isCreate =
+          init?.method === "POST" && new URL(String(input)).pathname === "/api/v1/surveys";
+        if (!isCreate) return inner.fetch(input, init);
+        name = JSON.parse(String(init.body)).name as string;
+        if (failure === "answer") return new Response("", { status: 500 });
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }) as typeof fetch;
+      const results = await runIntegrityChecks(settings, { fetch: failing, timeoutMs: 20 });
+      const create = byName(results, "integrity:create");
+      expect(create.ok).toBe(false);
+      expect(name).toMatch(/^Cutover check \d{4}-/);
+      expect(create.detail).toContain(
+        failure === "answer" ? "POST /surveys -> 500" : "no answer within 20 ms",
+      );
+      expect(create.detail).toContain(`if a survey named \`${name}\` exists, remove it by hand`);
+    }
+  });
+
   it("the API token and the access key never appear in any detail", async () => {
     const world: World = { deleted: [], fail: "post" };
     const echo = integrityStub(world);

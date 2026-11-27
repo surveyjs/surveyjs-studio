@@ -164,6 +164,16 @@ describe("db CLI", () => {
     expect(plain.err).toBe("");
   });
 
+  it("migrate warns about the run-marked migrations this version does not know", async () => {
+    const env = await migratedWith([[9999, "additive", "run"]]);
+    const result = capture();
+    expect(await run(["migrate"], result.io, { env })).toBe(0);
+    expect(result.out).toContain("Nothing to apply: the database is up to date.");
+    expect(result.err).toBe(
+      "The database has migration 9999-additive, which this version of SurveyJS Studio does not know: a newer version applied it. It is marked older-versions: run, so this version starts on it.\n",
+    );
+  });
+
   it("status --can-start exits 0 on a new and on an up-to-date database", async () => {
     const env = sqliteEnv();
     const fresh = capture();

@@ -26,7 +26,12 @@ import { measureLegacyStores } from "../legacy/stats-source.js";
 import { createAzureLegacyProviders } from "../providers/azure-legacy/index.js";
 import { createSqlProviders } from "../providers/sql.js";
 import { openDatabase, type SqlDatabase } from "../sql/database.js";
-import { migrate } from "../sql/migrator.js";
+import {
+  migrate,
+  migrationStatus,
+  refusingMigrations,
+  type AppliedMigration,
+} from "../sql/migrator.js";
 import { runCopy } from "./copy.js";
 import { runDelta } from "./delta.js";
 import { openDumpWriter, type DumpWriter } from "./dump.js";
@@ -70,7 +75,8 @@ Commands:
   delta       Copy what changed in the source since the last copy or delta
   reconcile   Remove from the target what the source deleted, and re-map changed surveys
   wipe        Empty the target: every table but schema_migrations and every stored file
-  status      Show whether a copy finished, the marks, the last full verify that passed, a
+  status      Show the target database's pending migrations and whether this version starts
+              on it, whether a copy finished, the marks, the last full verify that passed, a
               command still running, and each command's last run; reads only the target
 
 Options:
@@ -328,7 +334,10 @@ function lastLine(command: string, run: LastRun | undefined, status: MigrateStat
   const outcome =
     run.exitCode !== undefined
       ? `exit ${run.exitCode}, ${run.startedAt} to ${run.endedAt}`
-      : running !== null && running.command === command && running.startedAt === run.startedAt
+      : running !== null &&
+          running.command === command &&
+          running.startedAt === run.startedAt &&
+          !status.stale
         ? `running, started ${run.startedAt}`
         : `did not finish (killed, or stopped before it recorded an end), started ${run.startedAt}`;
   return (
@@ -336,11 +345,33 @@ function lastLine(command: string, run: LastRun | undefined, status: MigrateStat
   );
 }
 
+const migrationLabel = (m: { version: number; name: string }): string =>
+  `${String(m.version).padStart(4, "0")}-${m.name}`;
+
+/** The schema line of `status`: the pending migrations, and whether this version starts on it. */
+function schemaLine(
+  schema: MigrateStatus["schema"],
+  refusing: readonly AppliedMigration[],
+): string {
+  const { pending } = schema;
+  const applies =
+    pending.length === 0
+      ? "up to date"
+      : `${pending.length} pending migration${pending.length === 1 ? "" : "s"} ` +
+        `(${pending.map(migrationLabel).join(", ")})`;
+  const starts = schema.canStart
+    ? "this version can start on it"
+    : "this version would refuse to start on it (a newer version applied " +
+      `${refusing.map(migrationLabel).join(", ")}, not marked older-versions: run)`;
+  return `Schema: ${applies}, ${starts}`;
+}
+
 /** `status` for a person. */
-function statusText(status: MigrateStatus): string {
+function statusText(status: MigrateStatus, refusing: readonly AppliedMigration[]): string {
   const { marks, running } = status;
   return (
     [
+      schemaLine(status.schema, refusing),
       `Copy finished: ${status.copyComplete?.at ?? "no"}`,
       `Marks: ${marks ? `tables ${marks.tables}, blobs ${marks.blobs} (taken ${marks.takenAt})` : "none"}`,
       `Last green full verify: ${status.fullVerify?.at ?? "none"}`,
@@ -665,8 +696,20 @@ async function runCommand(
             "run copy into it first.",
         );
       }
-      const status = await readMigrateStatus(createMigrationState(db, dialect));
-      io.out(args.json ? `${JSON.stringify(status, null, 2)}\n` : statusText(status));
+      // The schema of the --target database (never migrated here: status writes nothing).
+      const schema = await migrationStatus(target.database);
+      const status: MigrateStatus = {
+        ...(await readMigrateStatus(createMigrationState(db, dialect))),
+        schema: {
+          pending: schema.pending.map(({ version, name }) => ({ version, name })),
+          canStart: schema.canStart,
+        },
+      };
+      io.out(
+        args.json
+          ? `${JSON.stringify(status, null, 2)}\n`
+          : statusText(status, refusingMigrations(schema)),
+      );
       return 0;
     }
 
@@ -705,7 +748,7 @@ async function runCommand(
     }
 
     if (opened !== null) {
-      await migrate(opened.database);
+      await migrate(opened.database, undefined, { warn: (line) => io.err(`${line}\n`) });
       await lockTarget(opened.database, true);
     }
     if (source === null) throw new Error("unreachable: no source");

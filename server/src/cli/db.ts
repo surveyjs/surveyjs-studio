@@ -149,7 +149,7 @@ async function status(database: SqlDatabase, io: CliIo, output: StatusOutput): P
 }
 
 async function apply(database: SqlDatabase, io: CliIo): Promise<number> {
-  const { applied } = await migrate(database);
+  const { applied } = await migrate(database, undefined, { warn: (line) => io.err(`${line}\n`) });
   io.out(
     applied.length === 0
       ? "Nothing to apply: the database is up to date.\n"

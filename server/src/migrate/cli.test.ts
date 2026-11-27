@@ -666,6 +666,7 @@ FILES_PATH=${join(dir, "f")}
       running: lock,
       stale: false,
       last: { copy: lastCopy, verify: lastVerify },
+      schema: { pending: [], canStart: true },
     });
     // status reads the target, takes no lock and needs no source.
     expect(await allState(t.path)).toEqual(before);
@@ -677,6 +678,7 @@ FILES_PATH=${join(dir, "f")}
     expect(text.out).toContain("Last green full verify: 2026-12-01T11:00:00.000Z");
     expect(text.out).toContain("Running: delta on box (pid 42)");
     expect(text.out).toMatch(/Last verify: exit 1, .*--full --target t\.env/);
+    expect(text.out).toContain("Schema: up to date, this version can start on it");
     expect(text.out).not.toContain("Source:");
 
     // A target with none of it.
@@ -685,6 +687,68 @@ FILES_PATH=${join(dir, "f")}
     expect(await run(["status", "--target", fresh.envFile], empty.io, { env: {} })).toBe(0);
     expect(empty.out).toContain("Copy finished: no");
     expect(empty.out).toContain("Running: nothing");
+  });
+
+  it("status reports the target's schema from the --target database, and applies nothing", async () => {
+    const t = await targetFolder();
+    const database = openDatabase({ dialect: "sqlite", path: t.path });
+    const last = await database.db
+      .selectFrom("schema_migrations")
+      .select(["version", "name"])
+      .orderBy("version", "desc")
+      .executeTakeFirstOrThrow();
+    await database.db.deleteFrom("schema_migrations").where("version", "=", last.version).execute();
+    await database.db
+      .insertInto("schema_migrations")
+      .values({
+        version: 9999,
+        name: "reshape",
+        applied_at: "2026-01-01T00:00:00.000Z",
+        older_versions: "refuse",
+      } as never)
+      .execute();
+    const rows = async () =>
+      database.db.selectFrom("schema_migrations").selectAll().orderBy("version").execute();
+    const before = await rows();
+    await database.close();
+    // The environment names another database: status reads the --target file's only.
+    const env = { STORAGE_PROVIDER: "sqlite", SQLITE_PATH: join(t.dir, "elsewhere.db") };
+    const json = capture();
+    expect(await run(["status", "--json", "--target", t.envFile], json.io, { env })).toBe(0);
+    expect(JSON.parse(json.out).schema).toEqual({
+      pending: [{ version: last.version, name: last.name }],
+      canStart: false,
+    });
+    const text = capture();
+    expect(await run(["status", "--target", t.envFile], text.io, { env })).toBe(0);
+    const label = `${String(last.version).padStart(4, "0")}-${last.name}`;
+    expect(text.out).toContain(
+      `Schema: 1 pending migration (${label}), this version would refuse to start on it ` +
+        "(a newer version applied 9999-reshape, not marked older-versions: run)",
+    );
+    const after = openDatabase({ dialect: "sqlite", path: t.path });
+    try {
+      expect(
+        await after.db.selectFrom("schema_migrations").selectAll().orderBy("version").execute(),
+      ).toEqual(before);
+    } finally {
+      await after.close();
+    }
+    expect(existsSync(join(t.dir, "elsewhere.db"))).toBe(false);
+  });
+
+  it("status shows a stale lease's last run as did not finish, not running", async () => {
+    const t = await targetFolder();
+    // Renewed long ago: the lease is stale, its run stopped.
+    const started = "2026-01-01T09:00:00.000Z";
+    await setState(t.path, {
+      "last:delta": { startedAt: started, options: [] },
+      lock: { command: "delta", host: "box", pid: 42, startedAt: started, renewedAt: started },
+    });
+    const text = capture();
+    expect(await run(["status", "--target", t.envFile], text.io, { env: {} })).toBe(0);
+    expect(text.out).toContain(`Last delta: did not finish`);
+    expect(text.out).not.toContain("Last delta: running");
   });
 
   it("status without --target exits 2", async () => {
