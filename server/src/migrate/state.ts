@@ -94,6 +94,20 @@ export function createMigrationState(
   };
 }
 
+/** The database has the `migration_state` table (a migration target; `migrate` creates it). */
+export async function hasMigrationState(
+  db: Kysely<DatabaseSchema>,
+  dialect: SqlDialectName,
+): Promise<boolean> {
+  const { rows } =
+    dialect === "sqlite"
+      ? await sql<{ name: string }>`select name from sqlite_master
+          where type = 'table' and name = 'migration_state'`.execute(db)
+      : await sql<{ name: string }>`select table_name as name from information_schema.tables
+          where table_schema = current_schema() and table_name = 'migration_state'`.execute(db);
+  return rows.length > 0;
+}
+
 /** A command refused before it changed anything (exit 2): the target does not fit it. */
 export class Refused extends Error {
   override name = "Refused";

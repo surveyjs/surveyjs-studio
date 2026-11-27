@@ -49,7 +49,7 @@ import { openLegacySource, type LegacySource } from "./source/index.js";
 import { probeLegacySource, probeResultsAccount } from "./source/probe.js";
 import type { ListingShareReader } from "./source/shares.js";
 import type { ChangeTimeDefaults } from "./source/sql.js";
-import { createMigrationState, Refused, type MigrationState } from "./state.js";
+import { createMigrationState, hasMigrationState, Refused, type MigrationState } from "./state.js";
 import { openMigrationTarget } from "./target.js";
 import { runVerify } from "./verify.js";
 import { WipeRefused, wipeTarget } from "./wipe.js";
@@ -178,6 +178,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   if (!(COMMANDS as readonly string[]).includes(command)) {
     return { kind: "usage-error", message: `Unknown command: ${command}` };
   }
+  if (parsed.switches.has("--json") && command !== "status") {
+    return { kind: "usage-error", message: "--json is for status only" };
+  }
   const number = (flag: string, whole: boolean): number | null | "bad" => {
     const text = parsed.values[flag]?.trim();
     if (text === undefined) return null;
@@ -246,7 +249,25 @@ export interface MigrateDeps {
   shares?: ListingShareReader | null;
   /** Default `runVerify`. Tests only. */
   verify?: typeof runVerify;
+  /** Default: the process's signals and `process.exit`. Tests only. */
+  signals?: SignalHooks;
 }
+
+/** The signals that end a run early: Ctrl+C, a stop, and a dropped SSH connection. */
+export const RUN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+type RunSignal = (typeof RUN_SIGNALS)[number];
+
+export interface SignalHooks {
+  on(signal: RunSignal, handler: () => Promise<void>): void;
+  off(signal: RunSignal, handler: () => Promise<void>): void;
+  exit(code: number): void;
+}
+
+const processSignals: SignalHooks = {
+  on: (signal, handler) => process.on(signal, handler),
+  off: (signal, handler) => process.off(signal, handler),
+  exit: (code) => process.exit(code),
+};
 
 function openFromSettings(env: Readonly<Record<string, string | undefined>>): OpenedTarget {
   const config = loadConfig({ ...env }, { skipIdentityRules: true });
@@ -301,12 +322,19 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-const lastLine = (command: string, run: LastRun | undefined): string =>
-  `Last ${command}: ` +
-  (run === undefined
-    ? "never"
-    : `exit ${run.exitCode}, ${run.startedAt} to ${run.endedAt}` +
-      (run.options.length > 0 ? `, ${run.options.join(" ")}` : ""));
+function lastLine(command: string, run: LastRun | undefined, status: MigrateStatus): string {
+  if (run === undefined) return `Last ${command}: never`;
+  const { running } = status;
+  const outcome =
+    run.exitCode !== undefined
+      ? `exit ${run.exitCode}, ${run.startedAt} to ${run.endedAt}`
+      : running !== null && running.command === command && running.startedAt === run.startedAt
+        ? `running, started ${run.startedAt}`
+        : `did not finish (killed, or stopped before it recorded an end), started ${run.startedAt}`;
+  return (
+    `Last ${command}: ${outcome}` + (run.options.length > 0 ? `, ${run.options.join(" ")}` : "")
+  );
+}
 
 /** `status` for a person. */
 function statusText(status: MigrateStatus): string {
@@ -325,10 +353,10 @@ function statusText(status: MigrateStatus): string {
               ? `; stale: not renewed for ${LOCK_STALE_MS / 60_000} minutes, that run ` +
                 "stopped and the next run takes the lock over"
               : "")),
-      lastLine("copy", status.last.copy),
-      lastLine("delta", status.last.delta),
-      lastLine("reconcile", status.last.reconcile),
-      lastLine("verify", status.last.verify),
+      lastLine("copy", status.last.copy, status),
+      lastLine("delta", status.last.delta, status),
+      lastLine("reconcile", status.last.reconcile, status),
+      lastLine("verify", status.last.verify, status),
     ].join("\n") + "\n"
   );
 }
@@ -341,6 +369,10 @@ interface RunSession {
   record: Command | null;
   /** Closes the target's database (after verify, the target providers' close, which closes it). */
   close: (() => Promise<void>) | null;
+  /** The signal handler, installed while the lock is held. */
+  onSignal: (() => Promise<void>) | null;
+  /** `endRun` under way or done (at the end, or on a signal): it runs once. */
+  ending: Promise<void> | null;
 }
 
 /** The arguments but the command: what a last run records as its options. */
@@ -353,11 +385,23 @@ function runOptions(argv: readonly string[]): string[] {
  * Records the last run and releases the run lock: after the command, before the target's
  * database closes. A failure here is a warning; the command's exit code stands.
  */
-async function endRun(
+function endRun(
   session: RunSession,
   argv: readonly string[],
   code: number,
   io: CliIo,
+  signals: SignalHooks,
+): Promise<void> {
+  session.ending ??= finishRun(session, argv, code, io, signals);
+  return session.ending;
+}
+
+async function finishRun(
+  session: RunSession,
+  argv: readonly string[],
+  code: number,
+  io: CliIo,
+  signals: SignalHooks,
 ): Promise<void> {
   const { state, lock } = session;
   if (state === null || lock === null) return;
@@ -381,6 +425,38 @@ async function endRun(
         `${LOCK_STALE_MS / 60_000} minutes): ${safeErrorText(error)}\n`,
     );
   }
+  if (session.onSignal !== null) {
+    for (const signal of RUN_SIGNALS) signals.off(signal, session.onSignal);
+    session.onSignal = null;
+  }
+}
+
+/**
+ * Installs the handler that ends a run on a signal while it holds the lock: the first signal
+ * records the run (exit 1) and releases the lock, then exits 1; a second exits at once.
+ */
+function installSignalHandler(
+  session: RunSession,
+  argv: readonly string[],
+  io: CliIo,
+  signals: SignalHooks,
+): void {
+  let stopping = false;
+  const onSignal = async () => {
+    if (stopping) {
+      signals.exit(1);
+      return;
+    }
+    stopping = true;
+    io.err(
+      "\nInterrupted: recording the run and releasing the run lock, then exiting " +
+        "(interrupt again to exit at once).\n",
+    );
+    await endRun(session, argv, 1, io, signals);
+    signals.exit(1);
+  };
+  session.onSignal = onSignal;
+  for (const signal of RUN_SIGNALS) signals.on(signal, onSignal);
 }
 
 /** Runs the command. Returns the exit code; never throws. */
@@ -389,13 +465,21 @@ export async function run(
   io: CliIo,
   deps: MigrateDeps = {},
 ): Promise<number> {
-  const session: RunSession = { state: null, lock: null, record: null, close: null };
+  const session: RunSession = {
+    state: null,
+    lock: null,
+    record: null,
+    close: null,
+    onSignal: null,
+    ending: null,
+  };
+  const signals = deps.signals ?? processSignals;
   let code = 1;
   try {
-    code = await runCommand(argv, io, deps, session);
+    code = await runCommand(argv, io, deps, session, signals);
     return code;
   } finally {
-    await endRun(session, argv, code, io);
+    await endRun(session, argv, code, io, signals);
     await session.close?.().catch(() => undefined);
   }
 }
@@ -405,6 +489,7 @@ async function runCommand(
   io: CliIo,
   deps: MigrateDeps,
   session: RunSession,
+  signals: SignalHooks,
 ): Promise<number> {
   const args = parseArgs(argv.includes("--help") ? ["--help"] : argv);
   if (args.kind === "help") {
@@ -547,13 +632,25 @@ async function runCommand(
       session.close = () => database.close();
     }
 
-    /** Takes the target's run lock for the command (refused while another run holds it). */
-    const lockTarget = async (database: SqlDatabase): Promise<void> => {
+    /**
+     * Takes the target's run lock for the command (refused while another run holds it), ends the
+     * run cleanly on a signal while it is held, and, for a command whose runs are recorded, writes
+     * the run's start as its `last:` entry: a run killed outright reads as not finished.
+     */
+    const lockTarget = async (database: SqlDatabase, record: boolean): Promise<void> => {
       const state = createMigrationState(database.db, database.dialect);
       session.lock = await acquireLock(state, command, {
         warn: (line) => io.err(`warning: ${line}\n`),
       });
       session.state = state;
+      installSignalHandler(session, argv, io, signals);
+      if (record) {
+        session.record = command;
+        await recordLastRun(state, command, {
+          startedAt: session.lock.startedAt,
+          options: runOptions(argv),
+        });
+      }
     };
 
     if (command === "status") {
@@ -561,9 +658,14 @@ async function runCommand(
       if (target.missing) {
         return usage(`Refused: the target database ${target.name} does not exist.`);
       }
-      const status = await readMigrateStatus(
-        createMigrationState(target.database.db, target.database.dialect),
-      );
+      const { db, dialect } = target.database;
+      if (!(await hasMigrationState(db, dialect))) {
+        return usage(
+          `Refused: ${target.name} is not a migration target (it has no migration state): ` +
+            "run copy into it first.",
+        );
+      }
+      const status = await readMigrateStatus(createMigrationState(db, dialect));
       io.out(args.json ? `${JSON.stringify(status, null, 2)}\n` : statusText(status));
       return 0;
     }
@@ -589,7 +691,7 @@ async function runCommand(
         localRoot: target.localRoot,
         evenIfUsed: args.evenIfUsed,
         // Its checks passed: the lock is taken before the first delete (and goes with the table).
-        beforeDelete: () => lockTarget(target.database),
+        beforeDelete: () => lockTarget(target.database, false),
       });
       io.out(
         `Wiped ${target.name}: ${result.rows} rows in ${result.tables} tables, ` +
@@ -604,8 +706,7 @@ async function runCommand(
 
     if (opened !== null) {
       await migrate(opened.database);
-      await lockTarget(opened.database);
-      session.record = command;
+      await lockTarget(opened.database, true);
     }
     if (source === null) throw new Error("unreachable: no source");
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../sql/database.js";
 import { migrate } from "../sql/migrator.js";
 import type { LegacyConfig } from "../config.js";
-import { USAGE, parseArgs, run, type MigrateDeps } from "./cli.js";
+import { RUN_SIGNALS, USAGE, parseArgs, run, type MigrateDeps, type SignalHooks } from "./cli.js";
 import type { LegacySource } from "./source/index.js";
 import { describeSource, sourceFingerprint } from "./source/fingerprint.js";
 
@@ -63,7 +63,6 @@ describe("migrate:hosted arguments", () => {
         "name",
         "--no-pending",
         "--even-if-used",
-        "--json",
       ]),
     ).toEqual({
       kind: "run",
@@ -80,8 +79,18 @@ describe("migrate:hosted arguments", () => {
       confirm: "name",
       noPending: true,
       evenIfUsed: true,
-      json: true,
+      json: false,
     });
+    expect(parseArgs(["status", "--json"])).toMatchObject({ command: "status", json: true });
+  });
+
+  it("--json on a command other than status is a usage error", () => {
+    for (const command of ["plan", "copy", "verify", "delta", "reconcile", "wipe"]) {
+      expect(parseArgs([command, "--json"]), command).toEqual({
+        kind: "usage-error",
+        message: "--json is for status only",
+      });
+    }
   });
 
   it("names the new switches in the usage", () => {
@@ -694,6 +703,150 @@ FILES_PATH=${join(dir, "f")}
     const missing = capture();
     expect(await run(["status", "--target", envFile], missing.io, { env: {} })).toBe(2);
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("--json on a command other than status exits 2 before anything is opened", async () => {
+    const result = capture();
+    expect(await run(["copy", "--json"], result.io, { env: LEGACY_ENV })).toBe(2);
+    expect(result.err).toContain("--json is for status only");
+    expect(result.out).toBe("");
+  });
+
+  it("status refuses (exit 2) a database that is not a migration target, and leaves it so", async () => {
+    const dir = folder();
+    const path = join(dir, "other.db");
+    const database = openDatabase({ dialect: "sqlite", path });
+    await sql`create table something (id text)`.execute(database.db);
+    await database.close();
+    const envFile = join(dir, "target.env");
+    writeFileSync(
+      envFile,
+      `STORAGE_PROVIDER=sqlite\nSQLITE_PATH=${path}\nFILE_STORE=local\nFILES_PATH=${join(dir, "files")}\n`,
+    );
+    const result = capture();
+    expect(await run(["status", "--target", envFile], result.io, { env: {} })).toBe(2);
+    expect(result.err).toContain("other.db is not a migration target");
+    expect(result.err).toContain("run copy into it first");
+    expect(result.err).not.toMatch(/no such table|SQLITE/i);
+    const check = openDatabase({ dialect: "sqlite", path });
+    try {
+      const { rows } = await sql<{ name: string }>`select name from sqlite_master
+        where type = 'table'`.execute(check.db);
+      expect(rows.map((row) => row.name)).toEqual(["something"]);
+    } finally {
+      await check.close();
+    }
+  });
+
+  it("status shows a run that never recorded its end as unfinished, or running while it holds the lock", async () => {
+    const t = await targetFolder();
+    const started = "2026-12-01T09:00:00.000Z";
+    const unfinished = { startedAt: started, options: ["--target", "t.env"] };
+    await setState(t.path, { "last:delta": unfinished });
+    const json = capture();
+    expect(await run(["status", "--json", "--target", t.envFile], json.io, { env: {} })).toBe(0);
+    const status = JSON.parse(json.out) as { last: { delta: unknown }; running: unknown };
+    expect(status.last.delta).toEqual(unfinished);
+    expect(status.running).toBeNull();
+    const killed = capture();
+    expect(await run(["status", "--target", t.envFile], killed.io, { env: {} })).toBe(0);
+    expect(killed.out).toContain(
+      `Last delta: did not finish (killed, or stopped before it recorded an end), started ${started}, --target t.env`,
+    );
+
+    const now = new Date().toISOString();
+    await setState(t.path, {
+      "last:delta": { startedAt: now, options: [] },
+      lock: { command: "delta", host: "box", pid: 42, startedAt: now, renewedAt: now },
+    });
+    const running = capture();
+    expect(await run(["status", "--target", t.envFile], running.io, { env: {} })).toBe(0);
+    expect(running.out).toContain(`Last delta: running, started ${now}`);
+  });
+
+  it("a run records its start when it takes the lock; a signal records exit 1, releases the lock and exits 1", async () => {
+    const t = await targetFolder();
+    const handlers = new Map<string, () => Promise<void>>();
+    const exits: number[] = [];
+    const signals: SignalHooks = {
+      on: (signal, handler) => handlers.set(signal, handler),
+      off: (signal, handler) => {
+        if (handlers.get(signal) === handler) handlers.delete(signal);
+      },
+      exit: (code) => exits.push(code),
+    };
+    let during: { start: unknown; lock: unknown; installed: string[] } | null = null;
+    let afterSignal: { last: unknown; lock: unknown; exits: number[] } | null = null;
+    const verify: NonNullable<MigrateDeps["verify"]> = async () => {
+      during = {
+        start: await getState(t.path, "last:verify"),
+        lock: await getState(t.path, "lock"),
+        installed: [...handlers.keys()].sort(),
+      };
+      // SIGHUP: the SSH connection that started the run dropped.
+      await handlers.get("SIGHUP")!();
+      afterSignal = {
+        last: await getState(t.path, "last:verify"),
+        lock: await getState(t.path, "lock"),
+        exits: [...exits],
+      };
+      return { ok: true };
+    };
+    await run(["verify", "--full", "--target", t.envFile], capture().io, {
+      env: LEGACY_ENV,
+      openSource: untouchable,
+      verify,
+      signals,
+    });
+    expect(during).not.toBeNull();
+    const { start, lock, installed } = during!;
+    expect(start).toEqual({
+      startedAt: (lock as { startedAt: string }).startedAt,
+      options: ["--full", "--target", t.envFile],
+    });
+    expect(lock).toMatchObject({ command: "verify", pid: process.pid });
+    expect(installed).toEqual([...RUN_SIGNALS].sort());
+    expect(afterSignal).toEqual({
+      last: {
+        startedAt: (lock as { startedAt: string }).startedAt,
+        endedAt: expect.any(String),
+        exitCode: 1,
+        options: ["--full", "--target", t.envFile],
+      },
+      lock: undefined,
+      exits: [1],
+    });
+    // The run's own end (the process would have exited) records nothing more; the handler is gone.
+    expect(await getState(t.path, "last:verify")).toMatchObject({ exitCode: 1 });
+    expect(handlers.size).toBe(0);
+  });
+
+  it("a run that ends normally removes its signal handler", async () => {
+    const t = await targetFolder();
+    const handlers = new Set<string>();
+    const signals: SignalHooks = {
+      on: (signal) => handlers.add(signal),
+      off: (signal) => handlers.delete(signal),
+      exit: () => {
+        throw new Error("no exit expected");
+      },
+    };
+    let installed = 0;
+    const verify: NonNullable<MigrateDeps["verify"]> = async () => {
+      installed = handlers.size;
+      return { ok: true };
+    };
+    expect(
+      await run(["verify", "--target", t.envFile], capture().io, {
+        env: LEGACY_ENV,
+        openSource: untouchable,
+        verify,
+        signals,
+      }),
+    ).toBe(0);
+    expect(installed).toBe(RUN_SIGNALS.length);
+    expect(handlers.size).toBe(0);
+    expect(await getState(t.path, "last:verify")).toMatchObject({ exitCode: 0 });
   });
 
   it("delta refuses (exit 2) while another delta holds the lock, and writes nothing", async () => {

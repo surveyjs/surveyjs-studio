@@ -294,8 +294,8 @@ describe("migrate:hosted against the local replica", () => {
       });
       const copy = status.last.copy!;
       expect(copy.startedAt >= startedBefore).toBe(true);
-      expect(copy.endedAt >= copy.startedAt).toBe(true);
-      expect(status.last.verify!.startedAt >= copy.endedAt).toBe(true);
+      expect(copy.endedAt! >= copy.startedAt).toBe(true);
+      expect(status.last.verify!.startedAt >= copy.endedAt!).toBe(true);
       expect(status.last.delta).toBeUndefined();
     } finally {
       await t.drop();

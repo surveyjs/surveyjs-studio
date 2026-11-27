@@ -13,6 +13,7 @@ import { COPY_COMPLETE, Refused, type MigrationState } from "./state.js";
 import { FULL_VERIFY } from "./verify.js";
 
 /** State key `lock`: the run holding the target (`RunLock`). */
+// Only this file writes the key: the compare-and-set on its stored time depends on it.
 export const LOCK = "lock";
 /** A lease not renewed for this long is stale: its run stopped, and the next run takes it over. */
 export const LOCK_STALE_MS = 5 * 60_000;
@@ -141,10 +142,15 @@ export async function acquireLock(
 /** State key prefix `last:`: `last:<command>` is that command's last run (`LastRun`). */
 export const LAST = "last:";
 
+/**
+ * Written when the run takes the lock (`startedAt` and `options` only) and again when it ends. An
+ * entry with no `endedAt`/`exitCode` did not finish: it is running (the lock is its), or it was
+ * killed.
+ */
 export interface LastRun {
   startedAt: string;
-  endedAt: string;
-  exitCode: number;
+  endedAt?: string;
+  exitCode?: number;
   /** The arguments but the command: flags, their values and paths as given (never a file's content). */
   options: string[];
 }
@@ -155,7 +161,7 @@ export async function recordLastRun(
   command: string,
   run: LastRun,
 ): Promise<void> {
-  await state.set(LAST + command, run, run.endedAt);
+  await state.set(LAST + command, run, run.endedAt ?? run.startedAt);
 }
 
 const LAST_COMMANDS = ["copy", "delta", "reconcile", "verify"] as const;

@@ -3,7 +3,13 @@ import { openDatabase, type SqlDatabase, type SqlDialectName } from "../sql/data
 import { migrate } from "../sql/migrator.js";
 import { scratchDatabase, type ScratchDatabase } from "../sql/scratch-databases.js";
 import { acquireLock, LOCK, LOCK_STALE_MS, type LockHandle, type RunLock } from "./lock.js";
-import { createMigrationState, Refused, requireSameSource, type MigrationState } from "./state.js";
+import {
+  createMigrationState,
+  hasMigrationState,
+  Refused,
+  requireSameSource,
+  type MigrationState,
+} from "./state.js";
 
 /** The migration tool's state store on one dialect. */
 export function describeMigrationStateSuite(dialect: SqlDialectName): void {
@@ -130,6 +136,18 @@ export function describeMigrationStateSuite(dialect: SqlDialectName): void {
         expect(winner.pid).toBe(results.indexOf(won[0]!) + 1);
         await won[0]!.value.release();
         expect(await state.get(LOCK)).toBeNull();
+      }
+    });
+
+    it("tells a migration target from a database without the state table", async () => {
+      expect(await hasMigrationState(database.db, dialect)).toBe(true);
+      const bare = await scratchDatabase(dialect);
+      const other = openDatabase(bare.target);
+      try {
+        expect(await hasMigrationState(other.db, dialect)).toBe(false);
+      } finally {
+        await other.close();
+        await bare.drop();
       }
     });
 
