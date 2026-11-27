@@ -15,8 +15,9 @@ const settings: CutoverSettings = {
   remote: [],
   sourceEnv: "/srv/source.env",
   targetEnv: "/srv/target.env",
-  apiToken: "tok-SECRET-1",
-  accessKey: "key-SECRET-2",
+  // `+`, `/`, `=`, a space and `&`: their encoded forms differ from the raw ones.
+  apiToken: "tok+SECRET/1=",
+  accessKey: "key SECRET&2=+",
   publicSurveyId: "pub-1",
 };
 
@@ -87,6 +88,8 @@ type Options = {
   health?: CheckResult[][];
   integrity?: CheckResult[][];
   interruptAfter?: CommandKey;
+  /** Ctrl+C during the n-th sleep (1-based). */
+  interruptOnSleep?: number;
 };
 
 function harness(options: Options) {
@@ -156,6 +159,7 @@ function harness(options: Options) {
     sleep: async (ms: number) => {
       sleeps.push(ms);
       clock += ms;
+      if (sleeps.length === options.interruptOnSleep) interrupted = true;
     },
     interrupted: () => interrupted,
   };
@@ -491,8 +495,10 @@ describe("runCutover", () => {
     const leaky: CommandResult = {
       exitCode: 1,
       connectionLost: false,
-      stdout: `token ${settings.apiToken}`,
-      stderr: `key ${encodeURIComponent(settings.accessKey)}`,
+      stdout: `token ${settings.apiToken} encoded ${encodeURIComponent(settings.apiToken)}`,
+      stderr:
+        `key ${encodeURIComponent(settings.accessKey)} ` +
+        `form ${new URLSearchParams({ k: settings.accessKey }).toString().slice(2)}`,
     };
     const h = harness({
       answers: ["y", "y", "y", "y", "retry", "y", "no-go"],
@@ -504,10 +510,120 @@ describe("runCutover", () => {
     expect(h.decision()).toMatchObject({ atStep: "integrity" });
     const recorded = JSON.stringify(h.record.entries());
     for (const secret of [settings.apiToken, settings.accessKey]) {
-      expect(h.out).not.toContain(secret);
-      expect(recorded).not.toContain(secret);
+      for (const form of [
+        secret,
+        encodeURIComponent(secret),
+        new URLSearchParams({ k: secret }).toString().slice(2),
+      ]) {
+        expect(h.out).not.toContain(form);
+        expect(recorded).not.toContain(form);
+      }
     }
-    expect(h.out).toContain("token ***");
+    expect(h.out).toContain("token *** encoded ***");
+    expect(h.out).toContain("key *** form ***");
+  });
+
+  it("Ctrl+C in the last countdown tick starts no delta and stops with the --resume hint", async () => {
+    // The margin is ten ticks of 30 s; the interrupt comes during the tenth.
+    const h = harness({ answers: ["y", "y", "y"], interruptOnSleep: 10 });
+    expect(await h.run()).toBe(1);
+    expect(h.sleeps).toHaveLength(10);
+    expect(h.calls.map((c) => c.key)).not.toContain("delta");
+    expect(h.out).toContain("Stopped during the margin's countdown");
+    expect(h.out).toContain("Run again with --resume");
+    expect(h.asked).toHaveLength(2);
+    expect(h.decision()).toBeUndefined();
+    expect(h.steps().map((s) => [s.step, s.outcome])).toEqual([
+      ["preflight", "passed"],
+      ["freeze", "passed"],
+    ]);
+  });
+
+  it("Ctrl+C while waiting for a running command starts no delta", async () => {
+    const running = ok(
+      JSON.stringify({
+        ...greenStatus(),
+        running: {
+          command: "delta",
+          host: "h",
+          pid: 7,
+          startedAt: iso(START - 60_000),
+          renewedAt: iso(START),
+        },
+      }),
+    );
+    const h = harness({
+      answers: ["y"],
+      entries: passedBefore("delta-reconcile"),
+      resume: true,
+      results: { "migrate-hosted status": [running, ok(JSON.stringify(greenStatus()))] },
+      interruptOnSleep: 1,
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.calls.map((c) => c.key)).toEqual(["migrate-hosted status", "migrate-hosted status"]);
+    expect(h.steps().at(-1)).toMatchObject({ step: "delta-reconcile", outcome: "interrupted" });
+    expect(h.out).toContain("Run again with --resume");
+  });
+
+  it("a record without a confirmed freeze time goes back to the freeze step, no delta without a margin", async () => {
+    const noFreezeTime = passedBefore("delta-reconcile").filter((e) => e.kind !== "freeze");
+    const h = harness({ answers: ["y", "no-go"], entries: noFreezeTime, resume: true });
+    expect(await h.run()).toBe(1);
+    const after = h.record.entries().slice(noFreezeTime.length);
+    expect(after.map((e) => (e.kind === "step" ? `${e.step}:${e.outcome}` : e.kind))).toEqual([
+      "freeze:failed",
+      "freeze:passed",
+      "freeze",
+      "decision",
+    ]);
+    expect(h.out).toContain("no confirmed freeze time");
+    expect(h.calls.map((c) => c.key)).not.toContain("delta");
+    expect(h.decision()).toMatchObject({ atStep: "delta-reconcile" });
+    expect(h.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(MARKS_MARGIN_MS);
+  });
+
+  it("no-go at the 26-hour continue prompt records preflight failed and a no-go", async () => {
+    const stale = greenStatus();
+    stale.marks = { ...stale.marks!, takenAt: iso(START - 27 * HOUR) };
+    const h = harness({
+      answers: ["y", "no-go"],
+      results: { "migrate-hosted status": [ok(JSON.stringify(stale))] },
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.steps().map((s) => [s.step, s.outcome])).toEqual([["preflight", "failed"]]);
+    expect(h.steps()[0]!.evidence.lines).toContain("the operator answered no-go");
+    expect(h.decision()).toMatchObject({ decision: "no-go", atStep: "preflight" });
+    expect(h.out).toContain("start the old service");
+  });
+
+  it("the end of input at the 26-hour continue prompt records preflight interrupted, no decision", async () => {
+    const stale = greenStatus();
+    stale.marks = { ...stale.marks!, takenAt: iso(START - 27 * HOUR) };
+    const h = harness({
+      answers: ["y"],
+      results: { "migrate-hosted status": [ok(JSON.stringify(stale))] },
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.steps().map((s) => [s.step, s.outcome])).toEqual([["preflight", "interrupted"]]);
+    expect(h.decision()).toBeUndefined();
+    expect(h.out).toContain("Run again with --resume");
+  });
+
+  it("preflight shows a stale lease's last run as did not finish, not running", async () => {
+    const startedAt = iso(START - HOUR);
+    const status = {
+      ...greenStatus(),
+      running: { command: "delta", host: "h", pid: 7, startedAt, renewedAt: startedAt },
+      stale: true,
+      last: { delta: { startedAt, options: [] } },
+    };
+    const h = harness({
+      answers: ["y", "no-go"],
+      results: { "migrate-hosted status": [ok(JSON.stringify(status))] },
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.out).toContain(`last delta: did not finish (its lease is stale`);
+    expect(h.out).not.toContain("last delta: running");
   });
 
   it("refuses a closed record, exit 2", async () => {

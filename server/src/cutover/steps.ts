@@ -116,8 +116,11 @@ function lastRunLine(command: string, run: LastRun | undefined, status: MigrateS
   if (run.exitCode !== undefined && run.endedAt !== undefined) {
     return `last ${command}: exit ${run.exitCode}, ${run.startedAt} to ${run.endedAt}`;
   }
-  return running !== null && running.command === command && running.startedAt === run.startedAt
-    ? `last ${command}: running, started ${run.startedAt}`
+  const holds =
+    running !== null && running.command === command && running.startedAt === run.startedAt;
+  if (holds && !status.stale) return `last ${command}: running, started ${run.startedAt}`;
+  return holds
+    ? `last ${command}: did not finish (its lease is stale: that run stopped), started ${run.startedAt}`
     : `last ${command}: did not finish, started ${run.startedAt}`;
 }
 
@@ -148,6 +151,7 @@ export async function runCutover(
   /** The answer, trimmed and in lower case, once it is one of `accepted`; null: stopped. */
   const askFor = async (question: string, accepted: readonly string[]): Promise<string | null> => {
     for (;;) {
+      if (interrupted()) return null;
       let answer: string;
       try {
         answer = (await deps.ask(question)).trim().toLowerCase();
@@ -157,6 +161,12 @@ export async function runCutover(
       if (accepted.includes(answer)) return answer;
     }
   };
+
+  const resumeHint = () =>
+    say(
+      "Run again with --resume (the same --settings and --record): it waits for a running " +
+        "migrate-hosted command to end and checks the freeze again.",
+    );
 
   const stopped = (): number => {
     say("Stopped. Continue this run later with --resume (the same --settings and --record).");
@@ -238,6 +248,8 @@ export async function runCutover(
     name: string,
     args: readonly string[],
   ): Promise<"ok" | "failed" | "lost"> => {
+    // Ctrl+C before the command: nothing is started.
+    if (interrupted()) return "lost";
     say(`$ surveyjs-studio ${args.join(" ")}`);
     const result = await deps.commands.run(args, (line) => say(`  | ${line}`));
     c.output(name, result);
@@ -291,9 +303,9 @@ export async function runCutover(
         c.note(status.why);
         return "failed";
       }
+      if (interrupted()) return "lost";
       const { running, stale } = status.value;
       if (running === null || stale) return "clear";
-      if (interrupted()) return "lost";
       say(
         `migrate-hosted ${running.command} is still running (started ${running.startedAt}); ` +
           `checking again in ${RUNNING_POLL_MS / 1000} s`,
@@ -302,15 +314,29 @@ export async function runCutover(
     }
   };
 
-  /** Waits until the marks' margin after the last confirmed freeze; false when interrupted. */
-  const waitForMargin = async (): Promise<boolean> => {
-    const freeze = [...record.entries()].reverse().find((entry) => entry.kind === "freeze");
-    if (freeze === undefined) return true;
-    const until = Date.parse(freeze.at) + MARKS_MARGIN_MS;
+  /** The freeze time recorded after the last passed freeze step; undefined: none. */
+  const lastFreezeAt = (): string | undefined => {
+    const entries = record.entries();
+    let index = -1;
+    entries.forEach((entry, i) => {
+      if (entry.kind === "step" && entry.step === "freeze" && entry.outcome === "passed") {
+        index = i;
+      }
+    });
+    if (index < 0) return undefined;
+    const freeze = entries.slice(index + 1).find((entry) => entry.kind === "freeze");
+    return freeze?.kind === "freeze" ? freeze.at : undefined;
+  };
+
+  /** Waits until the marks' margin after the last confirmed freeze. */
+  const waitForMargin = async (): Promise<"ok" | "interrupted" | "no-freeze"> => {
+    const freezeAt = lastFreezeAt();
+    if (freezeAt === undefined) return "no-freeze";
+    const until = Date.parse(freezeAt) + MARKS_MARGIN_MS;
     for (;;) {
+      if (interrupted()) return "interrupted";
       const left = until - now().getTime();
-      if (left <= 0) return true;
-      if (interrupted()) return false;
+      if (left <= 0) return "ok";
       say(
         `${duration(left)} left until ${new Date(until).toISOString()}, when the final delta may ` +
           "start (the marks' margin after the freeze)",
@@ -409,7 +435,13 @@ export async function runCutover(
     },
 
     async "delta-reconcile"(c) {
-      if (!(await waitForMargin())) return "interrupted";
+      const margin = await waitForMargin();
+      if (margin === "interrupted") return "interrupted";
+      if (margin === "no-freeze") {
+        // Never a delta without a margin after a confirmed freeze.
+        c.note("refused: the record holds no confirmed freeze time");
+        return "failed";
+      }
       for (const command of ["delta", "reconcile"] as const) {
         const clear = await waitWhileRunning(c);
         if (clear !== "clear") return clear === "lost" ? "interrupted" : "failed";
@@ -452,11 +484,8 @@ export async function runCutover(
       c.evidence(),
     );
     if (outcome === "interrupted") {
-      say(
-        `Step ${step} is recorded as interrupted. A command may still be running on the server: ` +
-          "run again with --resume, which waits for a running migrate-hosted command to end and " +
-          "checks the freeze again.",
-      );
+      say(`Step ${step} is recorded as interrupted. A command may still be running on the server.`);
+      resumeHint();
       return "stopped";
     }
     if (outcome !== "passed") {
@@ -467,7 +496,11 @@ export async function runCutover(
     if (step === "freeze") {
       record.append({ kind: "freeze", at: endedAt });
       say(`Freeze confirmed at ${endedAt}.`);
-      if (!(await waitForMargin())) return "stopped";
+      if ((await waitForMargin()) !== "ok") {
+        say("Stopped during the margin's countdown.");
+        resumeHint();
+        return "stopped";
+      }
     }
     return "passed";
   };
@@ -528,6 +561,13 @@ export async function runCutover(
       const answer = await askFor("Type go or no-go: ", ["go", "no-go"]);
       if (answer === null) return stopped();
       return decide(answer as "go" | "no-go", "decision");
+    }
+    if (step === "delta-reconcile" && lastFreezeAt() === undefined) {
+      appendStep("freeze", at(), "failed", {
+        lines: ["the record holds no confirmed freeze time after the last freeze step"],
+      });
+      say("The record holds no confirmed freeze time: back to the freeze step.");
+      continue;
     }
     say(PLANS[step]);
     const answer = await askFor("Type y to run it, or no-go to stop the cutover: ", ["y", "no-go"]);

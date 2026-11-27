@@ -29,7 +29,10 @@ Options:
                       checked again first; a running migrate-hosted command is waited for)
   --help              Show this text
 
-Ctrl+C lets the command under way end, then records the step as interrupted.
+Ctrl+C records the step under way as interrupted once it ends; nothing new starts after it.
+With the answers typed at a terminal, a command under way runs to its end. With piped input,
+Ctrl+C reaches the command too and stops it (over CUTOVER_REMOTE it may keep running on the
+server); --resume waits for it.
 
 Exit codes: 0 go, 1 no-go or stopped, 2 usage error or refused`;
 
@@ -140,9 +143,15 @@ export async function run(
       io.err("\nInterrupted again: exiting now. Continue later with --resume.\n");
       process.exit(1);
     }
+    // At a terminal readline holds Ctrl+C, so the child never sees it; a pipe leaves the
+    // terminal's SIGINT to reach the whole process group, the child included.
     io.err(
-      "\nInterrupted: the command under way runs to its end, then the step is recorded as " +
-        "interrupted (interrupt again to exit at once).\n",
+      process.stdin.isTTY
+        ? "\nInterrupted: the command under way runs to its end, then the step is recorded as " +
+            "interrupted; nothing new starts (interrupt again to exit at once).\n"
+        : "\nInterrupted: the interrupt reaches the command under way too and stops it (on the " +
+            "server it may keep running); the step is recorded as interrupted and nothing new " +
+            "starts (interrupt again to exit at once).\n",
     );
   };
   const prompt = deps.ask === undefined ? terminal(io, onInterrupt) : null;
