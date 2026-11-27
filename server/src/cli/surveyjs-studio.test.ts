@@ -57,6 +57,7 @@ describe("surveyjs-studio command", () => {
       "rebase-urls",
       "purge-deleted-responses",
       "migrate-hosted",
+      "cutover",
     ]) {
       expect(result.out).toContain(`  ${command}`);
     }
@@ -67,6 +68,7 @@ describe("surveyjs-studio command", () => {
     expect(await run(["--help"], result.io, { env: { APP_EDITION: "self-hosted" } })).toBe(0);
     expect(result.out).toContain("  purge-deleted-responses");
     expect(result.out).not.toContain("migrate-hosted");
+    expect(result.out).not.toContain("cutover");
   });
 
   it("refuses migrate-hosted in the self-hosted edition, even its --help", async () => {
@@ -97,6 +99,36 @@ describe("surveyjs-studio command", () => {
       expect(result.err).toContain("migrate-hosted is part of the hosted edition only");
       expect(result.err).not.toContain("Cannot find module");
     }
+  });
+
+  it("cutover refuses in the self-hosted edition", async () => {
+    for (const argv of [["cutover", "--help"], ["cutover"]]) {
+      const result = capture();
+      expect(await run(argv, result.io, { env: { APP_EDITION: "self-hosted" } })).toBe(2);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("cutover is part of the hosted edition only");
+    }
+  });
+
+  it("cutover refuses when the module is missing", async () => {
+    const gone = () =>
+      Promise.reject(
+        Object.assign(new Error("Cannot find module '../cutover/cli.js'"), {
+          code: "ERR_MODULE_NOT_FOUND",
+        }),
+      );
+    for (const env of [{ APP_EDITION: "hosted" }, {}]) {
+      const result = capture();
+      expect(await run(["cutover", "--help"], result.io, { env, loadCutover: gone })).toBe(2);
+      expect(result.err).toContain("cutover is part of the hosted edition only");
+      expect(result.err).not.toContain("Cannot find module");
+    }
+  });
+
+  it("passes cutover on: its --help prints its own usage", async () => {
+    const result = capture();
+    expect(await run(["cutover", "--help"], result.io, { env: {} })).toBe(0);
+    expect(result.out).toContain("Usage: pnpm cutover");
   });
 
   it("passes migrate-hosted on: its --help prints its own usage", async () => {

@@ -674,7 +674,10 @@ const notices: Check = async (run, { image }) => {
   return PASS;
 };
 
-/** The hosted edition's migration tool is not in the self-hosted image, and its command refuses. */
+/**
+ * The hosted edition's migration tool and cutover script are not in the self-hosted image, and
+ * their commands refuse.
+ */
 const hostedOnly: Check = async (run, { image }) => {
   const listed = await docker([
     "run",
@@ -685,43 +688,47 @@ const hostedOnly: Check = async (run, { image }) => {
     "sh",
     image,
     "-c",
-    "ls -d /app/server/src/migrate 2>/dev/null || true",
+    "ls -d /app/server/src/migrate /app/server/src/cutover 2>/dev/null || true",
   ]);
-  if (listed.code !== 0) failed("ls /app/server/src/migrate", listed);
-  if (listed.stdout.trim() !== "") fail("the self-hosted image holds /app/server/src/migrate");
-  const refused = await docker([
-    "run",
-    "--rm",
-    "--name",
-    run.name("hosted-only", "migrate-hosted"),
-    "--entrypoint",
-    "surveyjs-studio",
-    image,
-    "migrate-hosted",
-    "--help",
-  ]);
-  if (refused.code !== 2 || !refused.stderr.includes("part of the hosted edition only")) {
-    failed("surveyjs-studio migrate-hosted --help (expected a refusal, exit 2)", refused);
+  if (listed.code !== 0) failed("ls /app/server/src/migrate /app/server/src/cutover", listed);
+  if (listed.stdout.trim() !== "") {
+    fail(`the self-hosted image holds ${listed.stdout.trim().split(/\s+/).join(", ")}`);
   }
-  // Started as the hosted edition, the image still has no tool: the same refusal, not a crash.
-  const asHosted = await docker([
-    "run",
-    "--rm",
-    "--name",
-    run.name("hosted-only", "migrate-hosted-edition"),
-    "-e",
-    "APP_EDITION=hosted",
-    "--entrypoint",
-    "surveyjs-studio",
-    image,
-    "migrate-hosted",
-    "--help",
-  ]);
-  if (asHosted.code !== 2 || !asHosted.stderr.includes("part of the hosted edition only")) {
-    failed(
-      "APP_EDITION=hosted surveyjs-studio migrate-hosted --help (expected a refusal, exit 2)",
-      asHosted,
-    );
+  for (const command of ["migrate-hosted", "cutover"]) {
+    const refused = await docker([
+      "run",
+      "--rm",
+      "--name",
+      run.name("hosted-only", command),
+      "--entrypoint",
+      "surveyjs-studio",
+      image,
+      command,
+      "--help",
+    ]);
+    if (refused.code !== 2 || !refused.stderr.includes("part of the hosted edition only")) {
+      failed(`surveyjs-studio ${command} --help (expected a refusal, exit 2)`, refused);
+    }
+    // Started as the hosted edition, the image still has no module: the same refusal, not a crash.
+    const asHosted = await docker([
+      "run",
+      "--rm",
+      "--name",
+      run.name("hosted-only", `${command}-edition`),
+      "-e",
+      "APP_EDITION=hosted",
+      "--entrypoint",
+      "surveyjs-studio",
+      image,
+      command,
+      "--help",
+    ]);
+    if (asHosted.code !== 2 || !asHosted.stderr.includes("part of the hosted edition only")) {
+      failed(
+        `APP_EDITION=hosted surveyjs-studio ${command} --help (expected a refusal, exit 2)`,
+        asHosted,
+      );
+    }
   }
   return PASS;
 };
