@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -108,6 +108,166 @@ describe("db CLI", () => {
     expect(migrate.err).toBe(
       "Error: The database has migration 9999-future, which this version of SurveyJS Studio does not know: a newer version migrated it. Run that version or a newer one.\n",
     );
+  });
+
+  /** The settings as an env file, for `--env-file`. */
+  const envFileOf = (env: Record<string, string>): string => {
+    const folder = mkdtempSync(join(tmpdir(), "surveyjs-studio-db-cli-env-"));
+    folders.push(folder);
+    const path = join(folder, "studio.env");
+    writeFileSync(
+      path,
+      Object.entries(env)
+        .map(([key, value]) => `${key}=${value}\n`)
+        .join(""),
+    );
+    return path;
+  };
+
+  /** A migrated database with rows a newer version wrote: [version, name, mark]. */
+  const migratedWith = async (rows: [number, string, "run" | "refuse" | null][]) => {
+    const env = sqliteEnv();
+    await run(["migrate"], capture().io, { env });
+    const database = openDatabase({ dialect: "sqlite", path: env.SQLITE_PATH });
+    for (const [version, name, olderVersions] of rows) {
+      await database.db
+        .insertInto("schema_migrations")
+        .values({
+          version,
+          name,
+          applied_at: new Date().toISOString(),
+          older_versions: olderVersions,
+        })
+        .execute();
+    }
+    await database.close();
+    return env;
+  };
+
+  it("status --can-start exits 0 with only run-marked unknowns", async () => {
+    const env = await migratedWith([
+      [9998, "additive", "run"],
+      [9999, "more", "run"],
+    ]);
+    const result = capture();
+    expect(await run(["status", "--can-start"], result.io, { env })).toBe(0);
+    expect(result.out).toBe(
+      "Can start: the migrations this version does not know (9998-additive, 9999-more) are marked older-versions: run.\n",
+    );
+    expect(result.err).toBe("");
+
+    const plain = capture();
+    expect(await run(["status"], plain.io, { env })).toBe(0);
+    expect(plain.out).toMatch(
+      /Applied by a newer version:\n {2}9998-additive {2}\S+Z {2}older-versions: run\n {2}9999-more {2}\S+Z {2}older-versions: run\n/,
+    );
+    expect(plain.err).toBe("");
+  });
+
+  it("migrate warns about the run-marked migrations this version does not know", async () => {
+    const env = await migratedWith([[9999, "additive", "run"]]);
+    const result = capture();
+    expect(await run(["migrate"], result.io, { env })).toBe(0);
+    expect(result.out).toContain("Nothing to apply: the database is up to date.");
+    expect(result.err).toBe(
+      "The database has migration 9999-additive, which this version of SurveyJS Studio does not know: a newer version applied it. It is marked older-versions: run, so this version starts on it.\n",
+    );
+  });
+
+  it("status --can-start exits 0 on a new and on an up-to-date database", async () => {
+    const env = sqliteEnv();
+    const fresh = capture();
+    expect(await run(["status", "--can-start"], fresh.io, { env })).toBe(0);
+    expect(fresh.out).toMatch(/^Can start: this version applies the \d+ pending migrations\.\n$/);
+    await run(["migrate"], capture().io, { env });
+    const current = capture();
+    expect(await run(["status", "--can-start"], current.io, { env })).toBe(0);
+    expect(current.out).toBe("Can start: the database is up to date.\n");
+  });
+
+  it("status --can-start exits 1 with a refuse-marked unknown and says which", async () => {
+    const env = await migratedWith([
+      [9997, "additive", "run"],
+      [9998, "reshape", "refuse"],
+      [9999, "unmarked", null],
+    ]);
+    const result = capture();
+    expect(
+      await run(["status", "--can-start", "--env-file", envFileOf(env)], result.io, { env: {} }),
+    ).toBe(1);
+    expect(result.out).toBe(
+      "Cannot start: the database has migrations this version does not know and older versions cannot run on: 9998-reshape (older-versions: refuse), 9999-unmarked (no older-versions mark).\n",
+    );
+
+    const plain = capture();
+    expect(await run(["status"], plain.io, { env })).toBe(1);
+    expect(plain.out).toMatch(/ {2}9999-unmarked {2}\S+Z {2}no older-versions mark\n/);
+    expect(plain.err).toContain("9998-reshape");
+  });
+
+  it("status --json prints canStart and each migration's mark", async () => {
+    const env = await migratedWith([[9999, "reshape", "refuse"]]);
+    const result = capture();
+    expect(
+      await run(["status", "--json", "--env-file", envFileOf(env)], result.io, { env: {} }),
+    ).toBe(0);
+    const status = JSON.parse(result.out) as {
+      applied: { version: number; olderVersions: unknown }[];
+      pending: unknown[];
+      unknown: unknown[];
+      canStart: boolean;
+    };
+    expect(Object.keys(status)).toEqual(["applied", "pending", "unknown", "canStart"]);
+    expect(status.canStart).toBe(false);
+    expect(status.pending).toEqual([]);
+    expect(status.applied[0]).toEqual({
+      version: 1,
+      name: "surveys",
+      appliedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/),
+      olderVersions: null,
+    });
+    expect(status.applied.at(-1)).toMatchObject({ version: 9999, olderVersions: "refuse" });
+    expect(status.unknown).toEqual([
+      { version: 9999, name: "reshape", appliedAt: expect.any(String), olderVersions: "refuse" },
+    ]);
+    expect(result.err).toBe("");
+
+    // With --can-start too: the same JSON, and the exit code says whether this version can start.
+    const both = capture();
+    expect(await run(["status", "--json", "--can-start"], both.io, { env })).toBe(1);
+    expect(JSON.parse(both.out)).toEqual(status);
+
+    // A pending migration has no appliedAt.
+    const fresh = capture();
+    expect(await run(["status", "--json"], fresh.io, { env: sqliteEnv() })).toBe(0);
+    const parsed = JSON.parse(fresh.out) as { pending: unknown[]; canStart: boolean };
+    expect(parsed.pending[0]).toEqual({ version: 1, name: "surveys", olderVersions: null });
+    expect(parsed.canStart).toBe(true);
+  });
+
+  it("status --can-start on an unreachable database exits 1", async () => {
+    const result = capture();
+    const env = {
+      STORAGE_PROVIDER: "postgres",
+      DATABASE_URL: "postgres://studio:Secret-77@127.0.0.1:1/studio",
+    };
+    expect(await run(["status", "--can-start"], result.io, { env })).toBe(1);
+    expect(result.out).toBe("");
+    expect(result.err).toMatch(/^Error: .+\n$/);
+    expect(result.err).not.toContain("Secret-77");
+  });
+
+  it("refuses --json and --can-start with other commands, and an unknown flag (exit 2)", async () => {
+    const env = sqliteEnv();
+    for (const argv of [
+      ["migrate", "--can-start"],
+      ["seed", "--json"],
+      ["status", "--can-start-now"],
+    ]) {
+      const result = capture();
+      expect(await run(argv, result.io, { env }), argv.join(" ")).toBe(2);
+      expect(result.err).toContain(`Unknown argument: ${argv[1]}`);
+    }
   });
 
   it("seeds a new database with the shared seed, migrating it first", async () => {

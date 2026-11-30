@@ -4,7 +4,7 @@
 the copy, and keeps it current until the switch. The decisions behind it are in
 [ADR 0044](../adr/0044-the-hosted-migration-tool.md); the order of the whole cutover is in
 [ADR 0042](../adr/0042-one-switch-to-the-new-server.md). The old stores are only read: nothing the tool does can change
-them.
+them. In the switch window, the guided script of [Hosted cutover](hosted-cutover.md) runs the final commands.
 
 ## Where it runs
 
@@ -94,6 +94,7 @@ whose `copy` has not finished (a stopped copy is run again until it ends with `c
 | `reconcile` | Removes from the target what the source deleted, and maps again surveys that a deletion changed.   |
 | `verify`    | Compares the target with the source as of the high-water marks. Exit 1 on any difference.          |
 | `wipe`      | Empties the target: every table but `schema_migrations`, and every stored file. Needs `--confirm`. |
+| `status`    | Shows what the migration recorded in the target ([`status`](#status)). Reads only the target.      |
 
 | Option                     | Meaning                                                                                                                  |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -109,10 +110,12 @@ whose `copy` has not finished (a stopped copy is run again until it ends with `c
 | `--no-pending`             | `verify`: a pending item fails the run too (exit 1). The window's `verify` uses it                                       |
 | `--confirm <name>`         | `wipe`: the target's name, the PostgreSQL database name or the SQLite file's name                                        |
 | `--even-if-used`           | `wipe`: wipe a target that shows use ([`wipe`](#wipe)); without it such a target is refused                              |
+| `--json`                   | `status`: print it as JSON                                                                                               |
 
 Exit codes: 0 done or green, 1 failed or differences found, 2 a usage error or a refusal (a missing flag, a refused
 `wipe`, a store of the source that does not answer, a source or a sample other than the copy's, a copy that has not
-finished, a change-time default in local time on a SQL server not on UTC). A refused command changes nothing. The
+finished, a change-time default in local time on a SQL server not on UTC, another run holding the target's
+[run lock](#the-run-lock)). A refused command changes nothing. The
 progress goes to the error output; the summary and the counts of the report go to the standard output.
 
 ### The sample
@@ -149,14 +152,65 @@ delete everything outside the new one. To copy something else into a target, `wi
    go. Any difference: no-go, and the old side starts again
    ([ADR 0042](../adr/0042-one-switch-to-the-new-server.md)).
 
-Do not run two commands against one target at the same time.
+One command at a time on a target: the [run lock](#the-run-lock) refuses a second.
+
+## The run lock
+
+`copy`, `delta`, `reconcile`, `verify` and `wipe` hold the target's run lock while they run: a lease in the target's
+migration state that names the command, the machine, the process and the start time. A second of these commands on the
+same target refuses (exit 2) and names the run that holds it. This matters most in the window: a command started over
+`ssh` may keep running on the server after the connection drops.
+
+- **Renewed every 30 seconds,** and released when the run ends. A lease not renewed for **5 minutes** is stale: its run
+  stopped, and the next run takes it over with a warning.
+- **On Ctrl+C, a stop or a dropped `ssh` session** (`SIGINT`, `SIGTERM`, `SIGHUP`) the run records its end (exit 1),
+  releases the lock and exits 1; a second signal exits at once. A run killed outright (`SIGKILL`, the machine gone)
+  cannot do that: its lease goes stale after 5 minutes, and `status` shows its last run as not finished.
+- **Taken after the schema migrations** each command applies to the target first. Two runs on a target that is not yet
+  migrated can both enter the migrator; it runs in one transaction, and the window's target is migrated long before.
+  `wipe` takes the lock after its checks, before its first delete.
+- `plan` and `status` take no lock.
+
+`copy`, `delta`, `reconcile` and `verify` also record their last run in the target: the start, written when the lock is
+taken, then the end and the exit code, and the arguments as given (flags and paths, never a file's content).
+
+## `status`
+
+```sh
+surveyjs-studio migrate-hosted status --target <env file> [--json]
+```
+
+Reads the target only (no source) and prints the target database's schema state, whether the copy finished, the marks
+and when they were taken, the last passed full `verify`, a command still running (its lease, with `stale` when it was
+not renewed for 5 minutes), and the last `copy`, `delta`, `reconcile` and `verify`. A last run with no end did not
+finish: it is running (the lock is its, and its lease is not stale), or it was killed. It refuses (exit 2) a target
+database that does not exist and one with no migration state yet.
+
+The schema state is read from the `--target` file's database, never from the environment, and `status` applies no
+migration. The first line says it, for example `Schema: up to date, this version can start on it`, or
+`Schema: 1 pending migration (0021-…), this version can start on it`; a database a newer version migrated with a
+migration not marked `older-versions: run` reads `this version would refuse to start on it` and names that migration
+([ADR 0024](../adr/0024-kysely-and-plain-sql-migrations.md#changed-2026-11-27-older-versions-run-on-additive-migrations)).
+
+`--json` prints one object, which [`pnpm cutover`](hosted-cutover.md) reads:
+
+| Field          | Holds                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copyComplete` | `{ at }` when a `copy` finished, else `null`                                                                                                                         |
+| `marks`        | The high-water marks (`tables`, `blobs`) and `takenAt`, else `null`                                                                                                  |
+| `fullVerify`   | `{ at }` of the last full `verify` that passed (a red one removes it), else `null`                                                                                   |
+| `running`      | The lease: `command`, `host`, `pid`, `startedAt`, `renewedAt`; `null` when nothing holds the lock                                                                    |
+| `stale`        | `true` when that lease was not renewed for 5 minutes                                                                                                                 |
+| `last`         | Per command: `startedAt`, and `endedAt` and `exitCode` once it ended, and `options`                                                                                  |
+| `schema`       | The `--target` database's schema: `pending` (`version` and `name` of each migration this version would apply) and `canStart` (`true` when this version starts on it) |
 
 ## Timing the window
 
-The window holds the final `delta`, `reconcile` and an incremental `verify`, and must fit the hour of
-[ADR 0033](../adr/0033-hosted-target-stores.md). Their time is measured, not estimated: every report has `durations`,
-each phase's milliseconds, and each phase ends with a progress line that gives the same figure. Time the daily runs
-from the first `delta` on; the last few, made when little changes, are the closest to the window's.
+The window holds the final `delta`, `reconcile` and an incremental `verify`. [ADR 0033](../adr/0033-hosted-target-stores.md)
+estimated it at under an hour; its length is what the daily runs measure, not a fixed target (spec-hosted › Cutover).
+Every report has `durations`, each phase's milliseconds, and each phase ends with a progress line that gives the same
+figure. Time the daily runs from the first `delta` on; the last few, made when little changes, are the closest to the
+window's.
 
 What each phase reads, and why some cost the same whatever changed:
 

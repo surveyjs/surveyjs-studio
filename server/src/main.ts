@@ -20,12 +20,17 @@ try {
   throw error;
 }
 
-// The app's logger exists only once the app is built; until then warnings are dropped.
+// The app's logger exists only once the app is built; until then warnings wait here (the
+// migrator's warning about a newer version's migrations comes before it).
 let appLog: FastifyBaseLogger | undefined = undefined;
+const earlyWarnings: [Readonly<Record<string, string>>, string][] = [];
 let providers: ProviderSet;
 try {
   providers = await createProviders(config, {
-    logger: { warn: (details, message) => appLog?.warn(details, message) },
+    logger: {
+      warn: (details, message) =>
+        appLog ? appLog.warn(details, message) : earlyWarnings.push([details, message]),
+    },
   });
 } catch (error) {
   // A database this version must not use: its message says why and what to do.
@@ -49,6 +54,7 @@ const app = await buildApp(
   { metrics },
 );
 appLog = app.log;
+for (const [details, message] of earlyWarnings.splice(0)) app.log.warn(details, message);
 if (config.sessionSecretIsDevDefault) {
   app.log.warn("SESSION_SECRET is not set: using the development-only session secret");
 }

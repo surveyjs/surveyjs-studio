@@ -608,6 +608,10 @@ the same values for the local check. The ones that matter here:
 `pnpm prod-like-sql:up` runs the production image with this profile on PostgreSQL and S3 in Docker (and
 `pnpm prod-like-sql:down` removes it); the `prod-like-sql` CI job does the same. Check `/readyz` on port 8081.
 
+The data reaches it with [the migration tool](operations/hosted-migration.md), and the switch window follows
+[Hosted cutover](operations/hosted-cutover.md), which also gives the rule for rolling back a deploy once the database has
+migrations.
+
 #### Purging the deleted-response copies
 
 The migration copies the old service's deleted-response archive into `deleted_responses`. Studio never reads it. Run the

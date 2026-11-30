@@ -17,6 +17,12 @@ export interface SchemaMigrationsTable {
   version: number;
   name: string;
   applied_at: Timestamp;
+  /**
+   * The migration's `-- older-versions:` mark, `run` or `refuse`; null for a migration without one
+   * (0001–0012) and for rows written before the column (ADR 0024, changed 2026-11-27). The migrator
+   * adds the column itself; a database migrated by an older build lacks it.
+   */
+  older_versions: string | null;
 }
 
 export interface SurveysTable {

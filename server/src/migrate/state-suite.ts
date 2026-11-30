@@ -2,7 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { openDatabase, type SqlDatabase, type SqlDialectName } from "../sql/database.js";
 import { migrate } from "../sql/migrator.js";
 import { scratchDatabase, type ScratchDatabase } from "../sql/scratch-databases.js";
-import { createMigrationState, Refused, requireSameSource, type MigrationState } from "./state.js";
+import { acquireLock, LOCK, LOCK_STALE_MS, type LockHandle, type RunLock } from "./lock.js";
+import {
+  createMigrationState,
+  hasMigrationState,
+  Refused,
+  requireSameSource,
+  type MigrationState,
+} from "./state.js";
 
 /** The migration tool's state store on one dialect. */
 export function describeMigrationStateSuite(dialect: SqlDialectName): void {
@@ -89,6 +96,59 @@ export function describeMigrationStateSuite(dialect: SqlDialectName): void {
         requireSameSource(state, { ...one, resultsAccount: "results2" }, at),
       ).rejects.toThrow(Refused);
       expect(await state.get("source")).toEqual(one);
+    });
+
+    it("writes and deletes only on the stored time given", async () => {
+      const t1 = "2026-11-27T10:00:00.000Z";
+      const t2 = "2026-11-27T10:00:30.000Z";
+      expect(await state.setIf("k", { n: 1 }, t1, null)).toBe(true);
+      expect(await state.setIf("k", { n: 2 }, t2, null)).toBe(false);
+      expect(await state.setIf("k", { n: 2 }, t2, t2)).toBe(false);
+      expect(await state.get("k")).toEqual({ n: 1 });
+      expect(await state.setIf("k", { n: 2 }, t2, t1)).toBe(true);
+      expect(await state.get("k")).toEqual({ n: 2 });
+      // Never creates a key that is not there.
+      expect(await state.setIf("none", { n: 3 }, t2, t1)).toBe(false);
+      expect(await state.get("none")).toBeNull();
+      expect(await state.deleteIf("k", t1)).toBe(false);
+      expect(await state.deleteIf("k", t2)).toBe(true);
+      expect(await state.get("k")).toBeNull();
+    });
+
+    it("the lock's atomic acquire: of racing acquirers exactly one wins", async () => {
+      const t0 = new Date("2026-11-27T10:00:00.000Z");
+      // A free lock, and a stale one.
+      for (const stale of [false, true]) {
+        await state.clear();
+        if (stale) await acquireLock(state, "copy", { now: () => t0, host: "old", pid: 1 });
+        const now = () => new Date(t0.getTime() + (stale ? LOCK_STALE_MS : 0));
+        const results = await Promise.allSettled(
+          [1, 2, 3, 4].map((pid) => acquireLock(state, "delta", { now, host: "racer", pid })),
+        );
+        const won = results.filter(
+          (r): r is PromiseFulfilledResult<LockHandle> => r.status === "fulfilled",
+        );
+        expect(won, `stale: ${stale}`).toHaveLength(1);
+        for (const r of results) {
+          if (r.status === "rejected") expect(r.reason).toBeInstanceOf(Refused);
+        }
+        const winner = (await state.get<RunLock>(LOCK))!;
+        expect(winner.pid).toBe(results.indexOf(won[0]!) + 1);
+        await won[0]!.value.release();
+        expect(await state.get(LOCK)).toBeNull();
+      }
+    });
+
+    it("tells a migration target from a database without the state table", async () => {
+      expect(await hasMigrationState(database.db, dialect)).toBe(true);
+      const bare = await scratchDatabase(dialect);
+      const other = openDatabase(bare.target);
+      try {
+        expect(await hasMigrationState(other.db, dialect)).toBe(false);
+      } finally {
+        await other.close();
+        await bare.drop();
+      }
     });
 
     it("clears everything", async () => {

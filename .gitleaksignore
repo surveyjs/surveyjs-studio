@@ -11,6 +11,8 @@ f48dc8cbd1fd73f214cb00889c4e88ff25a563da:server/src/auth/session.test.ts:generic
 f48dc8cbd1fd73f214cb00889c4e88ff25a563da:server/src/auth/seal.test.ts:generic-api-key:4
 f48dc8cbd1fd73f214cb00889c4e88ff25a563da:server/src/config.test.ts:generic-api-key:11
 9ee5c1c7f729a16ecd2e2232f61c46bab92ff87b:server/src/providers/azure-legacy/provider.test.ts:generic-api-key:6
+# The cutover tests' made-up API token tok+SECRET/1= (characters whose encoded forms differ, for the masking tests).
+745b80522680feac34ff8610f74fad644a40c34d:server/src/cutover/steps.test.ts:generic-api-key:19
 
 # The documented example set-password token 7cJ2rQ0wUu8xXnYk3fVb1A in the API docs, the OpenAPI contract and a test.
 141b2922a9c794296f34606be31fce84172f02b8:docs/api/admin-users.md:generic-api-key:58
