@@ -23,7 +23,14 @@ export type RecordEntry =
       evidence: Evidence;
     }
   | { kind: "freeze"; at: string }
-  | { kind: "decision"; at: string; decision: "go" | "no-go"; atStep: StepName };
+  | {
+      kind: "decision";
+      at: string;
+      decision: "go" | "no-go";
+      atStep: StepName;
+      /** The freeze check that held just before this decision, when one ran. */
+      evidence?: Evidence;
+    };
 
 export type CutoverRecord = {
   entries(): readonly RecordEntry[];

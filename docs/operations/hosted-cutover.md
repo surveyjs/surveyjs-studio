@@ -252,9 +252,10 @@ from there, with no `wipe`.
 | `start`    | When the run began                                                                                                                                                |
 | `step`     | The step (`preflight`, `freeze`, `delta-reconcile`, `verify`, `integrity`), its start and end, the outcome (`passed`, `failed` or `interrupted`) and the evidence |
 | `freeze`   | The confirmed freeze time                                                                                                                                         |
-| `decision` | `go` or `no-go`, when, and the step it was taken at                                                                                                               |
+| `decision` | `go` or `no-go`, when, the step it was taken at, and the evidence of the freeze check that held just before it (when one ran)                                     |
 
-The evidence is the step's notes, the last 20 lines of each command's output with its exit code, and the check results.
+A freeze check on `--resume` that holds is part of the evidence of the step that follows it. The evidence is the step's
+notes, the last 20 lines of each command's output with its exit code, and the check results.
 That is counts, ids, times and exit codes, never survey content, and never the token or the key.
 
 - **Outside the repository.** A path inside it is refused (exit 2).

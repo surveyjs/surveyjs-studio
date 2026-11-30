@@ -81,6 +81,8 @@ type Collector = {
   note(line: string): void;
   check(results: readonly CheckResult[]): boolean;
   output(name: string, result: CommandResult): void;
+  /** Adds evidence gathered earlier (already printed) without printing it again. */
+  carry(evidence: Evidence): void;
   evidence(): Evidence;
 };
 
@@ -218,6 +220,10 @@ export async function runCutover(
           .slice(-OUTPUT_TAIL);
         for (const line of tail) lines.push(`${name} | ${line}`);
       },
+      carry(evidence) {
+        lines.push(...evidence.lines);
+        checks.push(...(evidence.checks ?? []));
+      },
       evidence() {
         return {
           lines: [...lines],
@@ -239,6 +245,14 @@ export async function runCutover(
       })),
     }),
   });
+
+  /** A freeze re-check that held, kept for the next entry written. */
+  let heldFreeze: Evidence | undefined;
+  const takeHeldFreeze = (): Evidence | undefined => {
+    const held = heldFreeze;
+    heldFreeze = undefined;
+    return held;
+  };
 
   const appendStep = (
     step: StepName,
@@ -488,6 +502,8 @@ export async function runCutover(
   const runOne = async (step: RunStep): Promise<"passed" | "failed" | "no-go" | "stopped"> => {
     const startedAt = at();
     const c = collector();
+    const held = takeHeldFreeze();
+    if (held !== undefined) c.carry(held);
     let outcome: Outcome;
     try {
       outcome = await steps[step](c);
@@ -526,7 +542,14 @@ export async function runCutover(
   };
 
   const decide = (decision: "go" | "no-go", atStep: StepName): number => {
-    record.append({ kind: "decision", at: at(), decision, atStep });
+    const held = takeHeldFreeze();
+    record.append({
+      kind: "decision",
+      at: at(),
+      decision,
+      atStep,
+      ...(held !== undefined && { evidence: masked(held) }),
+    });
     if (decision === "go") {
       say(
         "Go. Next, by hand: take a full database backup on the new server, then switch both " +
@@ -543,14 +566,18 @@ export async function runCutover(
 
   /**
    * Checks the freeze again (`when` says why). Lifted: recorded as a failed freeze step, which
-   * sends the run back to the freeze step, and null; held: the checks.
+   * sends the run back to the freeze step, and null. Held: the checks, and their evidence goes on
+   * the next entry written (the resumed step's, or the decision's).
    */
   const recheckFreeze = async (when: string): Promise<CheckResult[] | null> => {
     const startedAt = at();
     const c = collector();
     c.note(`checked again ${when}`);
     const results = await safeChecks("freeze", () => deps.checks.checkFreeze(settings));
-    if (c.check(results)) return results;
+    if (c.check(results)) {
+      heldFreeze = c.evidence();
+      return results;
+    }
     appendStep("freeze", startedAt, "failed", c.evidence());
     say(
       "The freeze was lifted: back to the freeze step (a new freeze time and a new margin; " +

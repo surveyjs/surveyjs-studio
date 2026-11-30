@@ -428,6 +428,12 @@ describe("runCutover", () => {
     const evidence = h.out.slice(h.out.indexOf("Evidence of each step:"));
     expect(evidence).toContain("freeze checked again before the decision");
     expect(evidence).toContain("freeze:old-service-stopped | ok");
+    // The record holds that check on the decision entry.
+    const decision = h.decision();
+    expect(decision?.kind === "decision" && decision.evidence).toEqual({
+      lines: ["checked again before the decision"],
+      checks: okChecks("freeze:read-only", "freeze:old-service-stopped"),
+    });
     expect(h.out).toContain("take a full database backup on the new server");
     expect(h.out).toContain("switch both host names (studio and api)");
     // The summary shows each step's evidence before the decision.
@@ -447,6 +453,13 @@ describe("runCutover", () => {
     expect(h.calls.map((c) => c.key)).toContain("delta");
     expect(h.record.entries().filter((e) => e.kind === "start")).toHaveLength(1);
     expect(h.decision()).toMatchObject({ decision: "no-go", atStep: "verify" });
+    // The re-check on --resume is recorded on the resumed step, and only there.
+    const resumed = h.steps().find((s) => s.step === "delta-reconcile")!;
+    expect(resumed.evidence.lines[0]).toBe("checked again on --resume, before delta-reconcile");
+    expect(resumed.evidence.checks).toEqual(
+      okChecks("freeze:read-only", "freeze:old-service-stopped"),
+    );
+    expect(h.decision()).not.toHaveProperty("evidence");
   });
 
   it("resume after the freeze was lifted restarts at the freeze step", async () => {
