@@ -217,6 +217,18 @@ describe("mapHistory", () => {
     expect(report.counts()).toEqual({ nul_replaced: 1 });
   });
 
+  it("maps a snapshot in the old reader's lenient syntax (old Creator text), into plain objects", () => {
+    const item = {
+      ...entry(1, "2026-01-01T00:00:00.000Z"),
+      text: '{\n pages: [\n  {\n   name: "page1"\n  }\n ]\n}',
+    };
+    const report = createReport();
+    expect(mapHistory(S, [item], report).map((h) => h.snapshot)).toStrictEqual([
+      { pages: [{ name: "page1" }] },
+    ]);
+    expect(report.counts()).toEqual({});
+  });
+
   it("skips and reports a snapshot that is not a JSON object, and goes on", () => {
     const report = createReport();
     const out = mapHistory(

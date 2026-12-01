@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { BlobServiceClient } from "@azure/storage-blob";
 import sql from "mssql";
 import type { TableClient } from "@azure/data-tables";
 import { describe, expect, it } from "vitest";
@@ -40,6 +41,30 @@ describe("azure-legacy private questions of the fixtures (local replica)", () =>
       });
       expect(await providers.views.getPrivateQuestions(surveyCampaign.id)).toEqual([]);
     } finally {
+      await providers.close();
+    }
+  });
+});
+
+describe("azure-legacy definitions in the old reader's lenient syntax (local replica)", () => {
+  it("opens a survey whose definition is old Creator text (bare property names) with its content", async () => {
+    const config = replicaConfig();
+    const blob = BlobServiceClient.fromConnectionString(config.surveysStorageConnectionString)
+      .getContainerClient("surveyjson")
+      .getBlockBlobClient(surveyCampaign.id);
+    const original = await blob.downloadToBuffer();
+    const providers = createAzureLegacyProviders(config);
+    try {
+      await blob.uploadData(
+        Buffer.from(
+          '{\n pages: [\n  {\n   name: "page1",\n   elements: [ { type: "rating", name: "satisfaction" } ]\n  }\n ]\n}',
+        ),
+      );
+      expect((await providers.surveys.getDefinition(surveyCampaign.id))?.content).toStrictEqual({
+        pages: [{ name: "page1", elements: [{ type: "rating", name: "satisfaction" }] }],
+      });
+    } finally {
+      await blob.uploadData(original);
       await providers.close();
     }
   });

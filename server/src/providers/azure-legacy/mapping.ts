@@ -1,4 +1,5 @@
 import { privateAnswers, type PrivateAnswers } from "@surveyjs-studio/column-layout";
+import { parseStoredJson } from "@surveyjs-studio/legacy-json";
 import { answerNamesOf, questionsOf } from "../../results/definition.js";
 import { isUploadLegacyName } from "../../domain/legacy-file.js";
 import { FILE_ID_PATTERN, surveyIdOfFile } from "../../domain/file-id.js";
@@ -103,12 +104,11 @@ export function surveyFromLegacy(
 /** The JSON object in `text`; empty text is `{}`; anything else throws with the survey id only. */
 function objectFromLegacy(surveyId: string, text: string, what: string): Record<string, unknown> {
   if (text.trim() === "") return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
+  const read = parseStoredJson(text);
+  if (read === undefined) {
     throw new UnmappableLegacyRowError({ surveyId: guid(surveyId) }, `${what} is not JSON`);
   }
+  const parsed = read.value;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new UnmappableLegacyRowError(
       { surveyId: guid(surveyId) },
@@ -244,17 +244,16 @@ export function fileRecordFromBlob(
 }
 
 /**
- * A stored response from a `post{postId}` row. A `result` that is not JSON, or not a JSON object,
- * cannot be represented: the mapping throws UnmappableLegacyRowError naming the row id.
+ * A stored response from a `post{postId}` row. A `result` the old reader could not read (strict or
+ * its lenient syntax), or not a JSON object, cannot be represented: the mapping throws UnmappableLegacyRowError naming the row id.
  */
 export function responseFromLegacy(entity: LegacyResultEntity): SurveyResponse {
   const id = guid(entity.id);
-  let data: unknown;
-  try {
-    data = JSON.parse(entity.result);
-  } catch {
+  const read = parseStoredJson(entity.result);
+  if (read === undefined) {
     throw new UnmappableLegacyRowError({ responseId: id }, "result is not JSON");
   }
+  const data = read.value;
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new UnmappableLegacyRowError({ responseId: id }, "result is not a JSON object");
   }
@@ -364,14 +363,12 @@ export function privateQuestionsFromLegacy(text: string): string[] | null {
   return names;
 }
 
-/** A legacy `surveyresultpermissions` text as a list (one BOM stripped); null when no JSON array. */
+/**
+ * A legacy `surveyresultpermissions` text as a list (one BOM stripped), read as the old service read
+ * it (strict JSON, else its reader's lenient syntax); null when no JSON array.
+ */
 export function permissionsListFromLegacy(text: string): unknown[] | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch {
-    return null;
-  }
+  const value = parseStoredJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)?.value;
   return Array.isArray(value) ? (value as unknown[]) : null;
 }
 
@@ -399,11 +396,10 @@ export function privateAnswersFromLegacy(
   }
   let layout: unknown;
   if (layoutText !== null && layoutText.trim() !== "") {
-    try {
-      layout = JSON.parse(layoutText.charCodeAt(0) === 0xfeff ? layoutText.slice(1) : layoutText);
-    } catch {
-      layout = null;
-    }
+    const read = parseStoredJson(
+      layoutText.charCodeAt(0) === 0xfeff ? layoutText.slice(1) : layoutText,
+    );
+    layout = read === undefined ? null : read.value;
   }
   const names = [...answerNames];
   let result = privateAnswers(permissions, layout, names);

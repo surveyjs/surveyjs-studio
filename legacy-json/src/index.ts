@@ -833,3 +833,20 @@ export function parseLenientJson(text: string): { value: unknown } | undefined {
     throw error;
   }
 }
+
+/**
+ * Text the old service stored and read back with this reader (definitions, themes, history,
+ * responses, layouts): strict JSON as `JSON.parse` reads it, else the reader's lenient syntax, as
+ * plain objects (a `__proto__` name an own property, as `JSON.parse` makes it). `undefined` when
+ * neither reads it.
+ */
+export function parseStoredJson(text: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    // Not strict JSON: the old reader's syntax below.
+  }
+  const lenient = parseLenientJson(text);
+  if (lenient === undefined) return undefined;
+  return { value: JSON.parse(JSON.stringify(lenient.value)) as unknown };
+}

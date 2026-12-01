@@ -1,3 +1,4 @@
+import { parseStoredJson } from "@surveyjs-studio/legacy-json";
 import type { Report } from "./report.js";
 
 /** One leading byte-order mark removed (N6). */
@@ -42,14 +43,15 @@ export function withoutNul<T>(value: T, ids: Record<string, string>, report: Rep
   return result;
 }
 
-/** The JSON object in `text` after the BOM; null when it is not JSON or not an object. */
+/**
+ * The JSON object in `text` after the BOM, read as the old service read it (strict JSON, else its
+ * reader's lenient syntax); null when neither reads it or it is not an object.
+ */
 export function objectOf(text: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(withoutBom(text));
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  const read = parseStoredJson(withoutBom(text));
+  if (read === undefined) return null;
+  const value = read.value;
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
