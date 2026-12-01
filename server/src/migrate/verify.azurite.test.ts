@@ -297,6 +297,65 @@ afterAll(async () => {
 });
 
 describe("verify against a copy of the local replica", () => {
+  it("copies a survey the old service stored in its reader's lenient syntax, content included, and is green", async () => {
+    // Old Creator text: bare property names; a comment, single quotes and a trailing comma too.
+    const definitionText =
+      '{\n pages: [\n  {\n   name: "page1",\n   elements: [\n    {\n     type: "rating",\n     name: "satisfaction"\n    }\n   ]\n  }\n ]\n}';
+    const snapshotText = "{ pages: [ { name: 'page1', }, ], // the first save\n}";
+    const point = "99999999-0000-4000-8000-a0000000b001";
+    const rowId = "66666666-0000-4000-8000-a0000000b002";
+    const definitionBlob = blobs.getContainerClient("surveyjson").getBlockBlobClient(CAMPAIGN);
+    const original = await definitionBlob.downloadToBuffer();
+    const results = localTableClient(
+      config.resultsStorageConnectionString,
+      CAMPAIGN_TABLE,
+      "LEGACY_RESULTS_STORAGE_CONNECTION_STRING",
+    );
+    await definitionBlob.uploadData(Buffer.from(definitionText));
+    await putBlob("surveyjsonhistory", `${CAMPAIGN}/${point}`, snapshotText, {
+      savedat: "2026-11-20T09:00:00.000Z",
+    });
+    await results.createEntity({
+      partitionKey: "*",
+      rowKey: rowId,
+      id: rowId,
+      happendat: new Date("2026-11-20T10:00:00.000Z"),
+      result: "{ satisfaction: 4, }",
+    });
+    // Blob times are whole seconds: before the marks of the copy below.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const into = await newTarget();
+    try {
+      const report = await copyFromReplica(into, fixtures, { marginMs: 0 });
+      expect(report.counts()).not.toHaveProperty("definition_unreadable");
+      expect(report.counts()).not.toHaveProperty("skipped:history_entry");
+      expect(report.counts()).not.toHaveProperty("skipped:response");
+
+      const providers = targetProviders(into);
+      expect((await providers.surveys.getDefinition(CAMPAIGN))?.content).toStrictEqual({
+        pages: [{ name: "page1", elements: [{ type: "rating", name: "satisfaction" }] }],
+      });
+      expect(await providers.surveys.getHistorySnapshot(CAMPAIGN, point)).toStrictEqual({
+        pages: [{ name: "page1" }],
+      });
+      const survey = (await providers.surveys.getSurvey(CAMPAIGN))!;
+      const response = (await providers.results.listResponses(survey)).find((r) => r.id === rowId);
+      expect(response?.data).toStrictEqual({ satisfaction: 4 });
+
+      const { ok, json } = await verify({ into });
+      expect(json.differences).toEqual([]);
+      expect(ok).toBe(true);
+    } finally {
+      await into.close();
+      await definitionBlob.uploadData(original);
+      await blobs
+        .getContainerClient("surveyjsonhistory")
+        .deleteBlob(`${CAMPAIGN}/${point}`)
+        .catch(() => undefined);
+      await results.deleteEntity("*", rowId).catch(() => undefined);
+    }
+  });
+
   it("is green right after copy, every check run", async () => {
     const { ok, json } = await verify();
     expect(json.differences).toEqual([]);

@@ -259,7 +259,7 @@ request or an Actions log** (plan-hosted rule 6). The fields:
 ### What is skipped
 
 A row is skipped and reported by its ids when the data cannot be mapped: an id that is not a GUID, a survey with no
-owner, a project none of whose members has a known role, a history snapshot that is not a JSON object, a file blob that
+owner, a project none of whose members has a known role, a history snapshot that is not a JSON object (strict or in the old reader's lenient syntax), a file blob that
 is not a file of the app. The run goes on. Open each skipped row with the SurveyJS team; none is copied until the source
 is corrected and a `delta` or `copy --full` runs again.
 
@@ -273,7 +273,7 @@ is corrected and a `delta` or `copy --full` runs again.
 | `public_results_off_unreadable_setting`                           | The hidden-questions setting or the column layout could not be read; public results are off for that survey                                                                                              |
 | `public_results_no_public_answer`                                 | Public results are on, yet the hidden-questions setting and the column layout together leave no answer public (that case only; it can over-report, as it cannot tell Studio's own lists); tell the owner |
 | `nul_replaced`                                                    | A `\u0000` in a JSON string became U+FFFD                                                                                                                                                                |
-| `definition_unreadable`, `theme_unreadable`, `view_unreadable`    | Stored text that is not a JSON object; the survey reads as an empty one, as today                                                                                                                        |
+| `definition_unreadable`, `theme_unreadable`, `view_unreadable`    | Stored text that is not a JSON object, strict or in the old reader's lenient syntax; the survey reads as an empty one                                                                                    |
 | `future_change_time`                                              | A SQL table holds a change time later than the database's own clock; the mark was capped at the clock. Ask the SurveyJS team why                                                                         |
 | `change_time_missing`                                             | A row has no change time, so `delta` reads it every time                                                                                                                                                 |
 | `delta_new_survey`                                                | A survey that was created after the copy and was copied by `delta`                                                                                                                                       |

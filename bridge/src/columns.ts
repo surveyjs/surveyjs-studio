@@ -16,7 +16,7 @@ import type { components } from "@surveyjs-studio/contract/types";
 import { EMPTY_GUID } from "./binding.js";
 import { dotnetDouble, JsonNumber, oldJson, parseOldDate } from "./dotnet-format.js";
 import { cellText } from "./export-csv.js";
-import { parseLenientJson } from "./json-body.js";
+import { parseLenientJson } from "@surveyjs-studio/legacy-json";
 
 type SurveyResponse = components["schemas"]["SurveyResponse"];
 

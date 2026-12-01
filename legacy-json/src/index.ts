@@ -1,10 +1,16 @@
+// The old API's JSON reader, shared by the bridge (request bodies, stored answers and layouts) and
+// the server (the old stores' definitions, themes, history, responses and layouts, which the old
+// service wrote and read with it).
+//
 // The old API's JSON body binding (ADR 0039 point 1: error texts are part of the answer). The old
 // API read `post`'s body with a lenient JSON reader (comments, single quotes, bare property names,
 // trailing commas) and listed each binding error in its validation answer under the error's JSON
 // path, with the reader's line and position. This module reproduces that reader and its recovery:
 // an error in one property is recorded and reading goes on with the next one; an error outside a
 // property ends the binding.
-import { parseGuid } from "./binding.js";
+import { parseGuid } from "./guid.js";
+
+export { parseGuid };
 
 export type PropertyKind = "guid" | "string" | "boolean";
 
@@ -826,4 +832,21 @@ export function parseLenientJson(text: string): { value: unknown } | undefined {
     if (error instanceof BindingError) return undefined;
     throw error;
   }
+}
+
+/**
+ * Text the old service stored and read back with this reader (definitions, themes, history,
+ * responses, layouts): strict JSON as `JSON.parse` reads it, else the reader's lenient syntax, as
+ * plain objects (a `__proto__` name an own property, as `JSON.parse` makes it). `undefined` when
+ * neither reads it.
+ */
+export function parseStoredJson(text: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    // Not strict JSON: the old reader's syntax below.
+  }
+  const lenient = parseLenientJson(text);
+  if (lenient === undefined) return undefined;
+  return { value: JSON.parse(JSON.stringify(lenient.value)) as unknown };
 }

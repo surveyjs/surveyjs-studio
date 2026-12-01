@@ -8,7 +8,7 @@ import type { FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { sendEmpty, sendJson, sendJsonString, sendJsonText } from "../answers.js";
 import { boundGuid, boundValue, formOf, parseGuid } from "../binding.js";
 import { contextOf } from "../context.js";
-import { bindJsonBody, parseLenientJson } from "../json-body.js";
+import { bindJsonBody, parseLenientJson } from "@surveyjs-studio/legacy-json";
 import { keyOf, studioFor } from "../key.js";
 import { unexpectedStatus, type StudioClient } from "../studio.js";
 

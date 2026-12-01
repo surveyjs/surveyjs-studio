@@ -174,6 +174,21 @@ describe("definitionFromLegacy", () => {
     expect(definitionFromLegacy(SURVEY, text)).toEqual({});
   });
 
+  it.each([
+    [
+      "bare property names (old Creator text)",
+      '{\n pages: [\n  {\n   name: "page1",\n   elements: [\n    {\n     type: "text",\n     name: "question1"\n    }\n   ]\n  }\n ]\n}',
+    ],
+    [
+      "single quotes, a comment and trailing commas",
+      "{ // made by hand\n 'pages': [ { 'name': 'page1', 'elements': [ { type: 'text', name: 'question1', }, ], }, ], }",
+    ],
+  ])("reads %s as the old service did, into plain objects", (_, text) => {
+    expect(definitionFromLegacy(SURVEY, text)).toStrictEqual({
+      pages: [{ name: "page1", elements: [{ type: "text", name: "question1" }] }],
+    });
+  });
+
   it.each(['{"title": "cut', "[1, 2]", "null", '"text"', "42"])(
     "refuses %j with the survey id only",
     (text) => {
@@ -455,6 +470,12 @@ describe("responseFromLegacy", () => {
     expect(r).not.toHaveProperty("clientId");
     expect(r).not.toHaveProperty("respondentIp");
     expect(r.partial).toBe(false);
+  });
+
+  it("reads a result in the old reader's lenient syntax, into plain objects", () => {
+    expect(
+      responseFromLegacy(entity({ result: "{ q1: 'a', q2: [1, 2,], /* kept */ }" })).data,
+    ).toStrictEqual({ q1: "a", q2: [1, 2] });
   });
 
   it("refuses a result that is not a JSON object, naming the row id", () => {
@@ -766,6 +787,17 @@ describe("privateAnswersFromLegacy", () => {
     expect(both.publicNames).toEqual(["q1"]);
     expect([...both.privateNames].sort()).toEqual(["HappendAt", "InstanceId", "q2"]);
     expect(both.listedUnderPermissions).toEqual(new Set(["q1", "q2"]));
+  });
+
+  it("reads both settings in the old reader's lenient syntax, as the old public results did", () => {
+    const both = privateAnswersFromLegacy(
+      "[{ name: 'q1', isPublic: true, }]",
+      "{ columns: [ { name: 'q1', visibility: 0 }, { name: 'q2', visibility: 0 } ], newcolumnsvisibility: 0 }",
+      ["q1", "q2"],
+    );
+    expect(both.unreadable).toEqual([]);
+    expect(both.publicNames).toEqual(["q1"]);
+    expect([...both.privateNames].sort()).toEqual(["HappendAt", "InstanceId", "q2"]);
   });
 
   it("names each unreadable setting and keeps the rule of the other", () => {

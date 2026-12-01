@@ -14,7 +14,7 @@ import { boundGuid, EMPTY_GUID, formOf } from "../binding.js";
 import { ColumnsRefused, localeOf, resultColumns, type ColumnsResponse } from "../columns.js";
 import { contextOf } from "../context.js";
 import { JsonNumber, oldJson, parseStudioJson } from "../dotnet-format.js";
-import { bindJsonBody, parseLenientJson } from "../json-body.js";
+import { bindJsonBody, parseLenientJson } from "@surveyjs-studio/legacy-json";
 import { studioFor } from "../key.js";
 import { StudioFailure, unexpectedStatus, type StudioClient } from "../studio.js";
 import { isJson } from "./content.js";

@@ -7,6 +7,7 @@ packages:
   - bridge
   - metrics
   - column-layout
+  - legacy-json
   - legacy-compat-tests
   - legacy-replay
 

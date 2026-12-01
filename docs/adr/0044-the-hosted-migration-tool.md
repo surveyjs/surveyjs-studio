@@ -165,8 +165,10 @@ a full copy would hold them. `plan --sample` also writes the sample's survey ids
 - **A survey's publish id** goes to `surveys.legacy_publish_id`.
 - **Answers are copied as stored,** entities included ([ADR 0039](0039-bridge-public-actions.md)); rows one to one with
   client id and partial flag ([ADR 0038](0038-partial-responses.md)).
-- **A `\u0000` inside a JSON string** becomes U+FFFD on both dialects and is reported by id. A BOM is removed. Text that
-  is not a JSON object is reported and skipped.
+- **A `\u0000` inside a JSON string** becomes U+FFFD on both dialects and is reported by id. A BOM is removed. Stored
+  text is read as the old service read it: strict JSON, else its reader's lenient syntax (bare property names, single
+  quotes, comments, trailing commas), and written as strict JSON. Text that neither reads, or that is not a JSON
+  object, is reported and skipped.
 - **Rows are read as the app reads them:** a response's id is the key the old service stored the row under (a row
   whose own id field differs is reported), and a response or event without a stored time is skipped and reported. A
   completion marker whose partial flag is not a Boolean is copied as complete and reported.
@@ -216,6 +218,23 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
   run order in Operations makes the last `delta` come after the freeze.
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
+
+## Changed 2026-12-01
+
+The test migration found survey definitions and history snapshots the old service stored in its JSON reader's lenient
+syntax: older editor versions saved property names without quotes, and the old API stored any text. The tool parsed
+stored text as strict JSON, so it copied such a survey as an empty one (`definition_unreadable`) and skipped its
+history snapshots and responses; `verify` read the source with the same parser and passed. Studio's own reader of the
+old stores had the same gap.
+
+- **Point 8, stored text:** definitions, themes, history snapshots, responses, deletion copies, result permissions and
+  column layouts are read as the old service read them: strict JSON first, else the old reader's lenient syntax, and
+  written as strict JSON (comments dropped, `1.0` as `1`, as the old `getSurvey` answered). The reader is the bridge's
+  own, moved into a workspace package (`legacy-json`) that the bridge and the server share. Text neither reads is
+  reported and skipped, as before.
+- A permissions list or a column layout in that syntax used to turn a survey's public results off (unreadable); it is
+  now read and the old rule applies to it.
+- A target copied before this change holds those surveys empty: wipe it and copy again.
 
 ## Changed 2026-11-26
 
