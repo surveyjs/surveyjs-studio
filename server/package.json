@@ -32,6 +32,7 @@
     "@fastify/static": "10.1.6",
     "@surveyjs-studio/contract": "workspace:*",
     "@surveyjs-studio/column-layout": "workspace:*",
+    "@surveyjs-studio/legacy-json": "workspace:*",
     "@surveyjs-studio/metrics": "workspace:*",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",

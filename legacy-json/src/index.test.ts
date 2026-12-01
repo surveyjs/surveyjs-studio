@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bindJsonBody, parseLenientJson } from "./json-body.js";
+import { bindJsonBody, parseLenientJson } from "./index.js";
 
 const PROPERTIES = {
   postId: "guid",

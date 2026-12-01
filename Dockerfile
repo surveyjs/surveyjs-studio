@@ -14,6 +14,7 @@ COPY e2e/package.json e2e/
 COPY bridge/package.json bridge/
 COPY metrics/package.json metrics/
 COPY column-layout/package.json column-layout/
+COPY legacy-json/package.json legacy-json/
 RUN pnpm install --frozen-lockfile
 
 COPY . .

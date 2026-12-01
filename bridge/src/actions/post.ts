@@ -5,7 +5,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { sendEmpty, sendJsonString, sendProblem, sendValidationProblem } from "../answers.js";
 import { EMPTY_GUID, parseGuid } from "../binding.js";
 import { contextOf, type ActionContext } from "../context.js";
-import { bindJsonBody, parseLenientJson } from "../json-body.js";
+import { bindJsonBody, parseLenientJson } from "@surveyjs-studio/legacy-json";
 import { unexpectedStatus } from "../studio.js";
 
 const POST_BODY = {
