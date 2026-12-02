@@ -16,8 +16,9 @@ subject to the following conditions.
 - Keep the **Powered by SurveyJS** attribution visible in the locations where
   the image displays it.
 
-The image includes a special license key for use under these terms. The key removes
-the commercial components' license warning. The **Powered by SurveyJS**
+The image includes a special license key for use under these terms. In place of
+the commercial components' license warning, Survey Creator and SurveyJS Dashboard
+show a small **Powered by SurveyJS** card. The **Powered by SurveyJS**
 attribution remains visible.
 
 ## Custom builds and white-label deployments

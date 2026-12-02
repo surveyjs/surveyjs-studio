@@ -25,7 +25,7 @@ Studio does not use SurveyJS PDF Generator (`survey-pdf`). If you add it to your
 You can run the official self-hosted Docker image (mode 2b) free of charge, including in production, under the [Docker Image Terms](../../DOCKER-IMAGE-TERMS.md). The free image terms place no limits on the number of users, surveys, or responses.
 
 - Run the official image as supplied. You may configure it through documented settings, such as your instance name, logo, accent color, domain, and URLs.
-- Keep the **Powered by SurveyJS** attribution visible. The included key hides the license warning in Survey Creator and SurveyJS Dashboard, while Studio continues to display the Powered by SurveyJS attribution.
+- Keep the **Powered by SurveyJS** attribution visible. The included key replaces the license warning in Survey Creator and SurveyJS Dashboard with a small Powered by SurveyJS card, and Studio continues to display its own Powered by SurveyJS attribution.
 
 To hide the **Powered by SurveyJS** attribution in the official image, set `SURVEYJS_LICENSE_KEY` to your own key under a license that permits white-label use, then set `BRANDING=off`.
 

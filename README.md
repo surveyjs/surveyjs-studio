@@ -360,7 +360,7 @@ and SurveyJS Dashboard.
 
 You can run the official self-hosted Docker image in production free of charge
 under the [Docker Image Terms](DOCKER-IMAGE-TERMS.md). Its included license key
-removes the commercial components' license warning. The **Powered by SurveyJS** attribution
+replaces the commercial components' license warning with a small **Powered by SurveyJS** card. The **Powered by SurveyJS** attribution
 must remain visible under the free image terms.
 
 If you deploy your own build, production use of SurveyJS Survey Creator or SurveyJS
