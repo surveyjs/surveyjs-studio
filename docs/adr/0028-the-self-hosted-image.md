@@ -1,6 +1,7 @@
 # 28. The self-hosted image
 
-Date: 2026-10-30. Amended 2026-11-12: the package names (D1, D2 and [Consequences](#consequences)).
+Date: 2026-10-30. Amended 2026-11-12: the package names (D1, D2 and [Consequences](#consequences)). Changed
+2026-12-02: the package is public and the shipped key is set; see [the end](#changed-2026-12-02-public-on-ghcrio).
 
 ## Status
 
@@ -84,7 +85,8 @@ outbound network blocked.
 - Every push runs the image checks and the SQLite, password and self-hosted e2e suites on the self-hosted image
   (`self-hosted-image.yml`, next to `ci`). A release runs the same, plus the upgrade from the previous release.
 - The hosted image and its publish job are unchanged.
-- **When Docker Hub access and the shipped licence key arrive:**
+- **When Docker Hub access and the shipped licence key arrive** (the key arrived on 2026-12-02; Docker Hub is still to
+  come):
   - `RELEASE_IMAGE` changes to `surveyjs/surveyjs-studio` (Docker Hub, with a login step and its token as a secret),
     and a second push or `docker buildx imagetools create` mirrors the tags to `ghcr.io/surveyjs/surveyjs-studio`.
   - **Done 2026-11-12:** that GHCR name was the hosted image's package, so one package would have held two different
@@ -94,6 +96,20 @@ outbound network blocked.
     `surveyjs-studio` are deleted before that package is made public, and `surveyjs-studio-selfhosted-test` is
     deleted.
   - The default image of the Compose examples and the docs' image name change to `surveyjs/surveyjs-studio`.
-  - The `SURVEYJS_IMAGE_LICENSE_KEY` secret is set; nothing in the code changes.
+  - **Done 2026-12-02:** the `SURVEYJS_IMAGE_LICENSE_KEY` secret is set; nothing in the code changed.
 - A downgrade is refused: an older image does not start on a database a newer version migrated. Going back means
   restoring the backup made before the upgrade.
+
+## Changed 2026-12-02: public on ghcr.io
+
+The product owner's decision. It changes D2 (the package is no longer a private test package) and the order of the
+[Consequences](#consequences)' last step:
+
+- **`ghcr.io/surveyjs/surveyjs-studio` is public from `v0.1.0`**, the first release, tagged `v0.1.0`, `v0.1` and
+  `latest`. Anyone pulls it without `docker login`. It is the image's public home for now; `RELEASE_IMAGE` does not
+  change. Earlier pre-release tags stay in the package.
+- **Docker Hub stays the plan for later.** Then `RELEASE_IMAGE` changes to `surveyjs/surveyjs-studio` and the tags are
+  mirrored to ghcr.io, as the Consequences say. Until then the Compose examples and the docs name the ghcr.io image.
+- **The shipped key is set.** The repository secret `SURVEYJS_IMAGE_LICENSE_KEY` exists, so release images carry the
+  image's key (D5, [ADR 0027](0027-branding-and-the-licence-key.md)). Nothing in the code changed.
+- `ghcr.io/surveyjs/surveyjs-studio-hosted` stays private.

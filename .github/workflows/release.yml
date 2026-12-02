@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Private on ghcr.io until Docker Hub access and the shipped licence key exist; then Docker Hub, mirrored here (ADR 0028).
+  # A public package on ghcr.io from v0.1.0; later Docker Hub, mirrored here (ADR 0028, Changed 2026-12-02).
   RELEASE_IMAGE: ghcr.io/surveyjs/surveyjs-studio
 
 jobs:

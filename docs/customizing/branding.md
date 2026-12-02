@@ -106,8 +106,9 @@ SurveyJS Studio uses two commercial libraries, Survey Creator and SurveyJS Dashb
 license warning when no valid license key is present. The **Powered by SurveyJS** attribution is a separate part of
 the Studio interface.
 
-- **Free official image** &ndash; The image includes a key that removes the license
-  warning. Keep `BRANDING=on` to display the **Powered by SurveyJS** attribution
+- **Free official image** &ndash; The image includes a key that replaces the license warning with a small
+  **Powered by SurveyJS** card in Survey Creator and SurveyJS Dashboard, with a link to white-label options.
+  Keep `BRANDING=on` to display the **Powered by SurveyJS** attribution
   required by the [Docker Image Terms](../../DOCKER-IMAGE-TERMS.md).
 - **White-label deployment** &ndash; Set `SURVEYJS_LICENSE_KEY` to your own key under a
   license that permits white-label use, then set `BRANDING=off` to hide the

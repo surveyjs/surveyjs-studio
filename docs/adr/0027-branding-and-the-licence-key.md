@@ -48,3 +48,16 @@ surveyjs.io, and developers use their own key and may switch the mark off.
   variable); the libraries' check is.
 - studio.surveyjs.io keeps the `surveyjs-site` shell and is unchanged.
 - The API tokens page is the hosted track's; its flag is reported now so the web app can hide it when it exists.
+
+## Changed 2026-12-02: the image's key is an embedded-integration value
+
+The shipped key exists and the app still does not inspect it. The image's `SURVEYJS_IMAGE_LICENSE_KEY` is
+`embedded-studio`, a value SurveyJS reserves for its own integrations (from SurveyJS 3.2.8, so the app moved to 3.2.8).
+It grants no licence. It changes what the libraries show instead of the licence banner:
+
+- **Survey Creator and SurveyJS Dashboard** show a small "Powered by SurveyJS" card in the bottom-left corner, with a
+  "White-label options" link to `https://surveyjs.io/studio#white-label`, instead of the full-width "developer
+  license is required" row. The user can close the card; it comes back on the next page load.
+- **The app's own "Powered by SurveyJS"** (the shell's footer, `BRANDING=on`) is unchanged and shows as well.
+- **A white-label key** in `SURVEYJS_LICENSE_KEY` (with `BRANDING=off`) is a real licence: the libraries show neither
+  the card nor the banner. The `BRANDING=off` rule above is unchanged.

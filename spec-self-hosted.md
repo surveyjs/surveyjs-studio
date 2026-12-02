@@ -232,7 +232,7 @@ Numbered S1–S45, to keep them apart from the Phase 1 stories (US 1–81) and t
 - **Licence key:**
   - `SURVEYJS_LICENSE_KEY` holds either the branding-bound key built into the official image (D20) or a customer's paid key.
   - `/config.branding` is `required` with the branding-bound key and `removable` with a paid key that allows it. The shell hides the branding only when it is `removable` and `BRANDING=off`.
-  - The check itself, that a branding-bound key is valid only while the branding is shown, is a **SurveyJS library feature**. Its mechanism is agreed with the SurveyJS library team, outside this repository. Until it exists, development uses a test key, and the image is **not published** (see [Open questions](#open-questions)).
+  - The check itself, that a branding-bound key is valid only while the branding is shown, is a **SurveyJS library feature**. Its mechanism is agreed with the SurveyJS library team, outside this repository. Until it exists, development uses a test key, and the image is **not published** (see [Open questions](#open-questions)). **Changed 2026-12-02 by [ADR 0028](docs/adr/0028-the-self-hosted-image.md#changed-2026-12-02-public-on-ghcrio):** the shipped key is set, and the image is public on ghcr.io from `v0.1.0`.
 - **Custom shells (S38):**
   - shells are registered in `web/src/shell/registry.tsx` and chosen by `APP_SHELL`;
   - the guide shows how to add one in a fork, with a minimal example shell in the documentation.
@@ -357,7 +357,7 @@ The rules of `spec.md` › Testing Decisions apply. This track adds:
 
 ## Open questions
 
-1. **The branding-bound licence key:** decided on 2026-10-29 in [ADR 0027](docs/adr/0027-branding-and-the-licence-key.md); the image is published to a private test package until the shipped key exists.
+1. **The branding-bound licence key:** decided on 2026-10-29 in [ADR 0027](docs/adr/0027-branding-and-the-licence-key.md); the image is published to a private test package until the shipped key exists. **Changed 2026-12-02 by [ADR 0028](docs/adr/0028-the-self-hosted-image.md#changed-2026-12-02-public-on-ghcrio):** the shipped key is set; the image is public as `ghcr.io/surveyjs/surveyjs-studio` from `v0.1.0`, its home for now, and Docker Hub comes later.
 
 **Decided on 2026-10-19:**
 

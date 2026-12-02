@@ -4,10 +4,10 @@ For admins who run SurveyJS Studio on their own server with the free Docker imag
 the settings you set, running behind an https proxy, PostgreSQL and S3, backups, upgrades, metrics and the Compose
 examples.
 
-**The image.** Release builds go to `ghcr.io/surveyjs/surveyjs-studio`, private until the image is published on
-Docker Hub as `surveyjs/surveyjs-studio` (until then, pulling it needs `docker login ghcr.io` with a GitHub token that
-has `read:packages`). From a clone of the repository, `pnpm image:build:self-hosted` builds the same image as
-`surveyjs-studio:self-hosted`. The commands below write `<image>` for either.
+**The image.** Releases are published as `ghcr.io/surveyjs/surveyjs-studio`, a public package: pulling it needs no
+`docker login`. The first release is `v0.1.0`. ghcr.io is the image's home for now; Docker Hub
+(`surveyjs/surveyjs-studio`) comes later. From a clone of the repository, `pnpm image:build:self-hosted` builds the
+same image as `surveyjs-studio:self-hosted`. The commands below write `<image>` for either.
 
 | Item    | Value                                                                                           |
 | ------- | ----------------------------------------------------------------------------------------------- |
@@ -260,8 +260,8 @@ Neither PostgreSQL nor RustFS is published on the host, nor is the app's metrics
 Prometheus ([Metrics](#metrics)). `SURVEYJS_STUDIO_IMAGE` in `.env` picks another image (such as
 `surveyjs-studio:self-hosted`), and `SURVEYJS_STUDIO_PORT` another host port.
 
-The default image, `ghcr.io/surveyjs/surveyjs-studio:latest`, does not exist until the first release that
-is not a pre-release. Until then set `SURVEYJS_STUDIO_IMAGE`, for example to a `v0.7.0-rc.N` tag of that package.
+The default image is `ghcr.io/surveyjs/surveyjs-studio:latest`. To stay on one minor version, set
+`SURVEYJS_STUDIO_IMAGE` to a version tag, such as `ghcr.io/surveyjs/surveyjs-studio:v0.1`.
 
 Change the `.env.example` administrator password before the first start: whoever signs in first with it gets the
 administrator's session.
