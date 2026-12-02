@@ -5,8 +5,8 @@ section. You create surveys with Survey Creator, publish them, collect responses
 repository is the SurveyJS team's rebuild of that section as a standalone application. It will run at
 `studio.surveyjs.io` and replace the old section. The same code also runs as a free Docker image for your own copy
 and as a public sandbox. The repository is public; [Going public](docs/operations/going-public.md) records the review
-before the switch. Its Docker images are private packages on ghcr.io, and this README is their package page:
-see [The images on ghcr.io](#the-images-on-ghcrio).
+before the switch. Its Docker images are packages on ghcr.io, and this README is their package page: the self-hosted
+image is public, the other two are private. See [The images on ghcr.io](#the-images-on-ghcrio).
 
 **Naming.** The repository is [`surveyjs/surveyjs-studio`](https://github.com/surveyjs/surveyjs-studio), and the
 image, the packages (`@surveyjs-studio/*`) and the hosting address (`studio.surveyjs.io`) use that name. The app's
@@ -46,9 +46,9 @@ Creator for form design, Form Library for form rendering, and SurveyJS Dashboard
 for results visualization. You can run the official image in production free
 of charge under the [Docker Image Terms](DOCKER-IMAGE-TERMS.md).
 
-**State:** built and tested, published as a private test package. Publishing it on Docker Hub waits for push access
-there and the shipped licence key ([ADR 0028](docs/adr/0028-the-self-hosted-image.md)); the packages stay private
-although the repository is public. All 11 steps of the self-hosted track are done
+**State:** released. `v0.1.0` is the first release, public on ghcr.io as `ghcr.io/surveyjs/surveyjs-studio`: anyone
+can pull it, with no `docker login`. ghcr.io is the image's home for now; Docker Hub (`surveyjs/surveyjs-studio`)
+comes later ([ADR 0028](docs/adr/0028-the-self-hosted-image.md)). All 11 steps of the self-hosted track are done
 ([plan-self-hosted.md](plan-self-hosted.md#progress)). **Start:** [Run it](#run-it) and
 [Self-hosting](docs/self-hosting.md). The image carries its [third-party notice](#license).
 
@@ -69,12 +69,12 @@ Local modes for development and tests: in memory, on a replica of the legacy sto
 The self-hosted image (mode 2b) runs with one command, with a built-in database on the volume `surveyjs-studio`:
 
 ```sh
-docker run -d --name surveyjs-studio -p 8080:8080 -v surveyjs-studio:/data <image>
+docker run -d --name surveyjs-studio -p 8080:8080 -v surveyjs-studio:/data ghcr.io/surveyjs/surveyjs-studio:latest
 ```
 
 `docker logs surveyjs-studio` shows a one-time link that creates the first administrator; then open
-<http://localhost:8080>. `<image>` is `surveyjs-studio:self-hosted` after `pnpm image:build:self-hosted`, or a release
-from the package `ghcr.io/surveyjs/surveyjs-studio` (private until the image is published).
+<http://localhost:8080>. The image is public, so no `docker login` is needed. To run your own build instead, use
+`surveyjs-studio:self-hosted` after `pnpm image:build:self-hosted`.
 [Self-hosting](docs/self-hosting.md) covers the settings, an https proxy, PostgreSQL, S3, backups and upgrades.
 
 ## Quick start
@@ -156,7 +156,7 @@ self-hosted image (mode 2b) is a second target of the same `Dockerfile` ([Self-h
 | 1.2  | As 1.1, plus `ACCOUNT_WEBHOOK_SECRET`                                                                                  | Yes: from rollout step 4                 |
 | 1.3  | The hosted-migration track                                                                                             | Not yet                                  |
 | 2a   | The sandbox, a static site on the demos server ([Operations](docs/operations.md#the-sandbox-studiodemossurveyjsio))    | Built; waits for the one-time setup      |
-| 2b   | The self-hosted image ([Self-hosting](docs/self-hosting.md))                                                           | Built (a private test package)           |
+| 2b   | The self-hosted image ([Self-hosting](docs/self-hosting.md))                                                           | Released: `v0.1.0`, public on ghcr.io    |
 | 3    | Your own fork ([Customizing](docs/customizing/overview.md))                                                            | Documented                               |
 | 4    | In memory or on the local replica, with the dev sign-in or the mock OIDC server                                        | Yes ([Running the app](docs/running.md)) |
 
@@ -170,8 +170,9 @@ self-hosted image (mode 2b) is a second target of the same `Dockerfile` ([Self-h
 
 ### The images on ghcr.io
 
-Three private packages hold the built images. GitHub shows this README on each package page; each image's own
-description comes from its `org.opencontainers.image.*` labels in the [`Dockerfile`](Dockerfile).
+Three packages hold the built images: `surveyjs-studio` is public, the other two are private. GitHub shows this
+README on each package page; each image's own description comes from its `org.opencontainers.image.*` labels in the
+[`Dockerfile`](Dockerfile).
 
 | Package                                   | Dockerfile target                | Pushed by                                                                                                                                          | Tags                                                                               |
 | ----------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -179,8 +180,9 @@ description comes from its `org.opencontainers.image.*` labels in the [`Dockerfi
 | `ghcr.io/surveyjs/surveyjs-studio-hosted` | `runtime` (the hosted image)     | CI (`ci.yml`, job `publish`) after every green `master` or `production` run: linux/amd64, the image the CI jobs tested                             | The full commit id; `production`, moved by Actions › Deploy                        |
 | `ghcr.io/surveyjs/surveyjs-studio-bridge` | `bridge` (the legacy-API bridge) | CI (`ci.yml`, job `publish`) after every green `master` run: linux/amd64, the image the CI jobs tested                                             | The full commit id                                                                 |
 
-- **`surveyjs-studio`** is the self-hosted image, the one that will also be published on Docker Hub as
-  `surveyjs/surveyjs-studio` ([Releasing the self-hosted image](docs/operations.md#releasing-the-self-hosted-image),
+- **`surveyjs-studio`** is the self-hosted image. It is public: anyone pulls it without signing in. It is the
+  image's home for now; Docker Hub (`surveyjs/surveyjs-studio`) comes later
+  ([Releasing the self-hosted image](docs/operations.md#releasing-the-self-hosted-image),
   [ADR 0028](docs/adr/0028-the-self-hosted-image.md)). Run it as in [Run it](#run-it) and
   [Self-hosting](docs/self-hosting.md).
 - **`surveyjs-studio-hosted`** is what studio.surveyjs.io runs: its server deploys `:production` within a minute or
@@ -188,7 +190,8 @@ description comes from its `org.opencontainers.image.*` labels in the [`Dockerfi
   `production` commit, the branch for today's server until the cutover ([Deployment](docs/operations.md#deployment),
   [Updating studio.surveyjs.io](docs/operations/hetzner-server-setup.md#6-update-roll-back-status)).
 - **`surveyjs-studio-bridge`** is the bridge in front of the legacy API host; its operators deploy it by commit id.
-- Pulling any of them needs `docker login ghcr.io` with a GitHub token that has `read:packages` and access to the package.
+- Pulling `surveyjs-studio-hosted` or `surveyjs-studio-bridge` needs `docker login ghcr.io` with a GitHub token that
+  has `read:packages` and access to the package.
 - All three images carry the repository's `LICENSE` and the dependency notice `/app/THIRD_PARTY_NOTICES.md` (the
   bridge's holds the server's and the web app's, a superset of its own); the self-hosted image also carries `/app/DOCKER-IMAGE-TERMS.md` ([License](#license)).
 

@@ -103,7 +103,7 @@ is re-creating the container with the previous tag.
 `ghcr.io/surveyjs/surveyjs-studio-hosted:<commit sha>` (the full 40-character commit id; [Development › CI](development.md#ci)).
 `production` is today's studio.surveyjs.io until the cutover: fixes only, each merged into `master` too. There is no `latest` tag: a deployment names the commit it runs. The package is private, and stays private when the repository goes public;
 pulling it needs a GitHub token with `read:packages`. The name without `-hosted`, `surveyjs-studio` (on ghcr.io, and
-later Docker Hub), is the self-hosted image ([below](#releasing-the-self-hosted-image)).
+later Docker Hub), is the self-hosted image, a public package ([below](#releasing-the-self-hosted-image)).
 
 **A server for it.** [Setting up a Hetzner server](operations/hetzner-server-setup.md) walks through the server and its
 firewall; then `deploy/hetzner/setup.sh` installs Docker and Caddy for https and starts the app, and
@@ -234,13 +234,15 @@ The push starts `.github/workflows/release.yml`:
    run's artifacts. This job has `packages: read` only, because the scanner is a third-party action.
 5. **`tag`**: only after `verify` passed, puts every tag on the verified digest and checks that each one names it.
 
-**Where it goes.** `RELEASE_IMAGE` (the workflow's `env`) is `ghcr.io/surveyjs/surveyjs-studio`, a
-private package, until Docker Hub access and the shipped licence key exist; then releases go to Docker Hub
-(`surveyjs/surveyjs-studio`) and are mirrored there ([ADR 0028](adr/0028-the-self-hosted-image.md)).
+**Where it goes.** `RELEASE_IMAGE` (the workflow's `env`) is `ghcr.io/surveyjs/surveyjs-studio`, a public package
+from `v0.1.0`: anyone pulls it without signing in. It is the image's home for now. Docker Hub
+(`surveyjs/surveyjs-studio`) comes later; then `RELEASE_IMAGE` names Docker Hub and the tags are mirrored to ghcr.io
+([ADR 0028](adr/0028-the-self-hosted-image.md)).
 
 **The licence key.** The repository secret `SURVEYJS_IMAGE_LICENSE_KEY` becomes the image's
-`SURVEYJS_IMAGE_LICENSE_KEY`. The build reads it from the environment by name; it is never on a command line. While the
-secret is unset the image has no key, and the SurveyJS components show their licence notice.
+`SURVEYJS_IMAGE_LICENSE_KEY`. The build reads it from the environment by name; it is never on a command line. The
+secret is set, so release images ship the key. Without the secret (a fork, or a local build) the image has no key, and
+the SurveyJS components show their licence notice.
 
 **A bad release.** If the smoke run or the scan fails, no tag moves: `latest` and `vX.Y` still name the previous
 release, and nobody can pull the new version by its tag. The pushed digest stays in the package as an untagged
