@@ -24,7 +24,7 @@ Check each item; the switch waits until all of them hold.
 1. **Hosted Steps 3 to 6 are deployed on today's Studio:** legacy keys as bearer tokens, the new public operations,
    `APP_EDITION=hosted`. Today's Studio keeps `LEGACY_KEY_REVOKE=false` for now.
 2. **The bridge image is published at the same commit** as the app image today's server runs
-   (`ghcr.io/surveyjs/surveyjs-studio-bridge:<commit id>`, [The images on ghcr.io](../../README.md#the-images-on-ghcrio)).
+   (`ghcr.io/surveyjs/surveyjs-studio-bridge:<commit id>`, [The private images on ghcr.io](hosted-service.md#the-private-images-on-ghcrio)).
 3. **Today's server passes the caller's address on.** The bridge sends the caller's address in `X-Forwarded-For`;
    without the two changes below, every caller of the old API shares one of Studio's per-address limits.
    - Studio's `TRUST_PROXY` (in the server's settings file) holds the web front's Docker subnet **and** the target

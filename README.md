@@ -1,17 +1,14 @@
 # SurveyJS Studio (formerly My Surveys)
 
-SurveyJS Studio is the survey application of [surveyjs.io](https://surveyjs.io), known until now as its My Surveys
-section. You create surveys with Survey Creator, publish them, collect responses and look at the results. This
-repository is the SurveyJS team's rebuild of that section as a standalone application. It will run at
-`studio.surveyjs.io` and replace the old section. The same code also runs as a free Docker image for your own copy
-and as a public sandbox. The repository is public; [Going public](docs/operations/going-public.md) records the review
-before the switch. Its Docker images are packages on ghcr.io, and this README is their package page: the self-hosted
-image is public, the other two are private. See [The images on ghcr.io](#the-images-on-ghcrio).
+SurveyJS Studio is a standalone survey application by the SurveyJS team. You create surveys with Survey Creator,
+publish them, collect responses and look at the results. It runs as a free Docker image for your own copy and as a
+public sandbox. The repository is public; [Going public](docs/operations/going-public.md) records the review before
+the switch. This README is also the page of the image's package on ghcr.io: see
+[The image on ghcr.io](#the-image-on-ghcrio).
 
 **Naming.** The repository is [`surveyjs/surveyjs-studio`](https://github.com/surveyjs/surveyjs-studio), and the
-image, the packages (`@surveyjs-studio/*`) and the hosting address (`studio.surveyjs.io`) use that name. The app's
-pages still say "My Surveys" until the interface is renamed. The app's Azure containers keep their names
-(`my-surveys-files`, `my-surveys-views`), because they hold data.
+image and the packages (`@surveyjs-studio/*`) use that name. The app's pages still say "My Surveys" until the
+interface is renamed.
 
 The back end is described by one OpenAPI 3.1 file, [`contract/openapi.yaml`](contract/openapi.yaml).
 The Node.js server in this repository is the reference implementation. A back end in another
@@ -21,15 +18,6 @@ language is accepted when it passes the conformance suite in this repository.
 
 The same code runs in several modes. Configuration chooses the storage, the user directory, the sign-in methods and
 the look ([idea.md §3.0](idea.md#30-deployment-modes-2026-10-19)). Pick yours:
-
-### Hosted (modes 1.1 to 1.3)
-
-`studio.surveyjs.io` on the current surveyjs.io databases and Azure storage, with surveyjs.io sign-in. It replaces the
-old My Surveys section. **State:** Phase 1 is built and passed the compatibility smoke test on production on
-2026-10-23; hosting and the rollout are next ([plan.md](plan.md#progress)). The server scripts for that are in
-[`deploy/hetzner/`](deploy/hetzner/) ([Setting up a Hetzner server](docs/operations/hetzner-server-setup.md)).
-Mode 1.3, on its own data, is [planned](plan-hosted.md). **Start:** [Running in production](#running-in-production)
-and [Operations](docs/operations.md). What the app does is in the [user guide](docs/user-guide/README.md).
 
 ### Sandbox (mode 2a)
 
@@ -146,54 +134,36 @@ prod-like, and the two runs on production data), how to start and stop each one,
 
 ## Running in production
 
-The hosted image serves modes 1 and 4; its settings choose the mode. Build it with `pnpm image:build`, try it with
-`pnpm prod-like:up`, and run it behind an https reverse proxy. [Operations](docs/operations.md) has the details. The
-self-hosted image (mode 2b) is a second target of the same `Dockerfile` ([Self-hosting](docs/self-hosting.md)).
+Run the self-hosted image (mode 2b) as in [Run it](#run-it), behind an https reverse proxy
+([Self-hosting](docs/self-hosting.md)). [Operations](docs/operations.md) has the settings of every mode.
 
-| Mode | Settings                                                                                                               | Ready                                    |
-| ---- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| 1.1  | `APP_EDITION=hosted`, `STORAGE_PROVIDER=azure-legacy` with the three `LEGACY_*` strings, sign-in at `auth.surveyjs.io` | Yes: from rollout step 1                 |
-| 1.2  | As 1.1, plus `ACCOUNT_WEBHOOK_SECRET`                                                                                  | Yes: from rollout step 4                 |
-| 1.3  | The hosted-migration track                                                                                             | Not yet                                  |
-| 2a   | The sandbox, a static site on the demos server ([Operations](docs/operations.md#the-sandbox-studiodemossurveyjsio))    | Built; waits for the one-time setup      |
-| 2b   | The self-hosted image ([Self-hosting](docs/self-hosting.md))                                                           | Released: `v0.1.0`, public on ghcr.io    |
-| 3    | Your own fork ([Customizing](docs/customizing/overview.md))                                                            | Documented                               |
-| 4    | In memory or on the local replica, with the dev sign-in or the mock OIDC server                                        | Yes ([Running the app](docs/running.md)) |
+| Mode | Settings                                                                                                            | Ready                                    |
+| ---- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 2a   | The sandbox, a static site on the demos server ([Operations](docs/operations.md#the-sandbox-studiodemossurveyjsio)) | Built; waits for the one-time setup      |
+| 2b   | The self-hosted image ([Self-hosting](docs/self-hosting.md))                                                        | Released: `v0.1.0`, public on ghcr.io    |
+| 3    | Your own fork ([Customizing](docs/customizing/overview.md))                                                         | Documented                               |
+| 4    | In memory or on the local replica, with the dev sign-in or the mock OIDC server                                     | Yes ([Running the app](docs/running.md)) |
 
 - [Configuration by deployment mode](docs/operations.md#configuration-by-deployment-mode): every setting of each mode.
-- [Deployment](docs/operations.md#deployment), [monitoring](docs/operations.md#monitoring) and
-  [read-only mode](docs/operations.md#read-only-mode).
-- [The rollout and rollback runbook](docs/operations.md#rollout-and-rollback-runbook), for the SurveyJS team and the
-  surveyjs.io site team.
-- [Updating studio.surveyjs.io](docs/operations/hetzner-server-setup.md#6-update-roll-back-status): deploying a
-  published image tag, the status and the rollback.
+- [Monitoring](docs/operations.md#monitoring) and [read-only mode](docs/operations.md#read-only-mode).
 
-### The images on ghcr.io
+### The image on ghcr.io
 
-Three packages hold the built images: `surveyjs-studio` is public, the other two are private. GitHub shows this
-README on each package page; each image's own description comes from its `org.opencontainers.image.*` labels in the
+The package `ghcr.io/surveyjs/surveyjs-studio` holds the self-hosted image. GitHub shows this README on its package
+page; the image's own description comes from its `org.opencontainers.image.*` labels in the
 [`Dockerfile`](Dockerfile).
 
-| Package                                   | Dockerfile target                | Pushed by                                                                                                                                          | Tags                                                                               |
-| ----------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `ghcr.io/surveyjs/surveyjs-studio`        | `self-hosted` (mode 2b)          | `release.yml` on a `vX.Y.Z` tag: linux/amd64 and linux/arm64, with an SBOM and provenance, after the image checks, the scan and an arm64 smoke run | `vX.Y.Z`, `vX.Y` and (from `master`) `latest`; a pre-release gets only its own tag |
-| `ghcr.io/surveyjs/surveyjs-studio-hosted` | `runtime` (the hosted image)     | CI (`ci.yml`, job `publish`) after every green `master` or `production` run: linux/amd64, the image the CI jobs tested                             | The full commit id; `production`, moved by Actions › Deploy                        |
-| `ghcr.io/surveyjs/surveyjs-studio-bridge` | `bridge` (the legacy-API bridge) | CI (`ci.yml`, job `publish`) after every green `master` run: linux/amd64, the image the CI jobs tested                                             | The full commit id                                                                 |
+| Package                            | Dockerfile target       | Pushed by                                                                                                                                          | Tags                                                                               |
+| ---------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `ghcr.io/surveyjs/surveyjs-studio` | `self-hosted` (mode 2b) | `release.yml` on a `vX.Y.Z` tag: linux/amd64 and linux/arm64, with an SBOM and provenance, after the image checks, the scan and an arm64 smoke run | `vX.Y.Z`, `vX.Y` and (from `master`) `latest`; a pre-release gets only its own tag |
 
-- **`surveyjs-studio`** is the self-hosted image. It is public: anyone pulls it without signing in. It is the
-  image's home for now; Docker Hub (`surveyjs/surveyjs-studio`) comes later
+- The package is public: anyone pulls it without signing in. It is the image's home for now; Docker Hub
+  (`surveyjs/surveyjs-studio`) comes later
   ([Releasing the self-hosted image](docs/operations.md#releasing-the-self-hosted-image),
   [ADR 0028](docs/adr/0028-the-self-hosted-image.md)). Run it as in [Run it](#run-it) and
   [Self-hosting](docs/self-hosting.md).
-- **`surveyjs-studio-hosted`** is what studio.surveyjs.io runs: its server deploys `:production` within a minute or
-  two, and rolls back when the new container is unhealthy. Deploy with Actions › Deploy and the commit id of a green
-  `production` commit, the branch for today's server until the cutover ([Deployment](docs/operations.md#deployment),
-  [Updating studio.surveyjs.io](docs/operations/hetzner-server-setup.md#6-update-roll-back-status)).
-- **`surveyjs-studio-bridge`** is the bridge in front of the legacy API host; its operators deploy it by commit id.
-- Pulling `surveyjs-studio-hosted` or `surveyjs-studio-bridge` needs `docker login ghcr.io` with a GitHub token that
-  has `read:packages` and access to the package.
-- All three images carry the repository's `LICENSE` and the dependency notice `/app/THIRD_PARTY_NOTICES.md` (the
-  bridge's holds the server's and the web app's, a superset of its own); the self-hosted image also carries `/app/DOCKER-IMAGE-TERMS.md` ([License](#license)).
+- The image carries the repository's `LICENSE`, the dependency notice `/app/THIRD_PARTY_NOTICES.md` and
+  `/app/DOCKER-IMAGE-TERMS.md` ([License](#license)).
 
 ## Repository layout
 
@@ -300,8 +270,6 @@ Run from the repository root.
 **Product and planning**
 
 - [Product idea](idea.md): the brief, the deployment modes and every decision (D1–D22).
-- Phase 1, modes 1.1, 1.2 and 4: [spec](spec.md) and [plan](plan.md).
-- Hosted migration, mode 1.3: [spec](spec-hosted.md) and [plan](plan-hosted.md).
 - Self-hosted, modes 2a, 2b and 3: [spec](spec-self-hosted.md) and [plan](plan-self-hosted.md).
 
 **For people who customize Studio (mode 3)**
@@ -327,11 +295,10 @@ Run from the repository root.
 - [Development](docs/development.md): setup, demo modes, seed accounts, environment variables, scripts, dependency upgrades.
 - [Testing](docs/testing.md): the test seams and how to run each suite. [Visual parity](docs/testing.md#visual-parity) compares the app with surveyjs.io, and [ADR 0020](docs/adr/0020-visual-parity-baselines.md) records why.
 - [Architecture decision records](docs/adr/README.md).
-- [Legacy data layout](docs/architecture/legacy-data-layout.md): how surveyjs.io stores My Surveys data today.
 - [Self-hosting](docs/self-hosting.md): running the free Docker image (mode 2b): settings, an https proxy, PostgreSQL, S3, backups, upgrades.
-- [Operations](docs/operations.md): deployment, monitoring, read-only mode, the configuration by deployment mode, accounts, the erase and reconcile commands, the webhook secret, the header policy, and the rollout and rollback runbook.
+- [Operations](docs/operations.md): monitoring, read-only mode, the configuration by deployment mode, accounts, the erase and reconcile commands, and the header policy.
 - Accounts and security: [ADR 0018](docs/adr/0018-accounts-by-deployment-mode.md) (accounts by deployment mode) and [ADR 0019](docs/adr/0019-run-page-isolation-and-security-headers.md) (run page isolation and security headers).
-- [Demo scripts](docs/demo/): how to check each step by hand, Steps 1–14, the self-hosted Steps 1–11 and the hosted demos.
+- [Demo scripts](docs/demo/): how to check each step by hand.
 
 **For users and integrators**
 
@@ -342,14 +309,12 @@ Run from the repository root.
   - [publishing and collecting responses](docs/user-guide/publishing-and-collecting-responses.md);
   - [viewing results](docs/user-guide/viewing-results.md) and [downloading, sharing and deleting results](docs/user-guide/downloading-sharing-and-deleting-results.md);
   - [survey history](docs/user-guide/survey-history.md);
-  - [projects and team members](docs/user-guide/projects-and-team-members.md);
-  - [moving from the old My Surveys](docs/user-guide/moving-from-the-old-my-surveys.md).
+  - [projects and team members](docs/user-guide/projects-and-team-members.md).
 - [API](docs/api/README.md):
   - [conventions](docs/api/conventions.md) and [paging](docs/api/paging.md);
   - [authentication, sessions and CSRF](docs/api/authentication.md);
   - [concurrent editing](docs/api/concurrency.md) and [uploads](docs/api/uploads.md);
   - [public endpoints](docs/api/public-endpoints.md) and [exporting results](docs/api/exporting-results.md).
-- For the surveyjs.io team: the [sign-in claims and the account-deleted webhook](docs/integrations/surveyjs-user-api.md) and the [redirect map for old My Surveys addresses](docs/operations/surveyjs-redirects.md).
 
 ## License
 
@@ -368,5 +333,5 @@ Dashboard requires an applicable
 [SurveyJS developer license](https://surveyjs.io/licensing).
 
 See the [licensing guide](docs/customizing/licensing.md) for package-level
-details. Both images (the self-hosted one and the hosted one) include dependency notices at `/app/THIRD_PARTY_NOTICES.md`.
-It is generated when the image is built.
+details. The self-hosted image includes the dependency notice `/app/THIRD_PARTY_NOTICES.md`, generated when the image
+is built.
