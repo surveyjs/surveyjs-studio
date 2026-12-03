@@ -9,6 +9,7 @@ import { mapPeople } from "./map/people.js";
 import { mapProject } from "./map/projects.js";
 import type { Report } from "./map/report.js";
 import { HISTORY_KEEP } from "./map/results.js";
+import type { SourceStore } from "./marks.js";
 import type { KeyRec, MemberRec, PersonRec, ProjectRec } from "./records.js";
 import type { SampleSet } from "./sample.js";
 import type { LegacySource } from "./source/index.js";
@@ -31,6 +32,11 @@ export interface Named {
   projectTimes: Map<string, { project: Date | null; members: (Date | null)[] }>;
   /** The lower-case ids of everyone the copied data names. */
   named: Set<string>;
+  /**
+   * Of `named`, those a record from before the marks names (all of them without `after`): the
+   * others came with changes after the marks, so the copy may not hold them yet.
+   */
+  namedEarly: Set<string>;
   /** The profiles and keys to pre-create, before the target's own refusals. */
   people: PersonRec[];
   keys: KeyRec[];
@@ -54,6 +60,8 @@ export async function collectNamed(
       surveyId: string,
       row: { timestamp: Date | null; publishid: string | null },
     ) => boolean;
+    /** Whether a record of the store with this change time is after the marks (`verify`). */
+    after?: (store: SourceStore, at: Date | string | null) => boolean;
   },
 ): Promise<Named> {
   const { sample, report } = options;
@@ -96,33 +104,49 @@ export async function collectNamed(
   }
 
   const named = new Set<string>();
+  const namedEarly = new Set<string>();
+  const after = options.after ?? (() => false);
+  const name = (id: string, store: SourceStore, at: Date | string | null) => {
+    named.add(id);
+    if (!after(store, at)) namedEarly.add(id);
+  };
   const surveysSeen = new Set<string>();
   for (const { project, members } of projects) {
-    if (project.creatorId !== null) named.add(project.creatorId);
-    for (const member of members) named.add(member.userId);
+    const times = projectTimes.get(project.id);
+    if (project.creatorId !== null) {
+      name(project.creatorId, "organizations", times?.project ?? null);
+    }
+    // A member may have several rows: each names them.
+    const memberIds = new Set(members.map((member) => member.userId));
+    for (const row of membersOf.get(project.id) ?? []) {
+      const userId = row.userid.toLowerCase();
+      if (memberIds.has(userId)) name(userId, "organizationUsers", row.timestamp);
+    }
   }
   for await (const row of source.surveys()) {
     const surveyId = row.id.toLowerCase();
     if (!wanted(surveyId)) continue;
     surveysSeen.add(surveyId);
     const owner = row.userid?.toLowerCase() ?? "";
-    if (legacyUsers.has(owner)) named.add(owner);
-    if (row.creatorid !== null) named.add(row.creatorid.toLowerCase());
+    if (legacyUsers.has(owner)) name(owner, "surveys", row.timestamp);
+    if (row.creatorid !== null) name(row.creatorid.toLowerCase(), "surveys", row.timestamp);
     if (options.readsHistory(surveyId, row) && isGuid(row.id)) {
       // The published snapshot counts among the 20 (it names nobody, but may leave a point out).
       const entries = await source.historyEntries(surveyId, row.publishid);
       for (const entry of entries.slice(0, HISTORY_KEEP)) {
-        if (entry.userId !== null) named.add(entry.userId.toLowerCase());
+        if (entry.userId !== null) name(entry.userId.toLowerCase(), "blobs", entry.at);
       }
     }
   }
   for await (const view of source.views()) {
-    if (surveysSeen.has(view.surveyId.toLowerCase())) named.add(view.userId.toLowerCase());
+    if (surveysSeen.has(view.surveyId.toLowerCase())) {
+      name(view.userId.toLowerCase(), "blobs", view.lastModified);
+    }
   }
   for (const row of users) {
     const id = row.id.toLowerCase();
     const key = row.accesskey?.trim() ?? "";
-    if (key !== "" && (!sample || sample.accounts.has(id))) named.add(id);
+    if (key !== "" && (!sample || sample.accounts.has(id))) name(id, "users", row.timestamp);
   }
 
   const { people, keys } = mapPeople(users, named, options.runStart, report);
@@ -133,6 +157,7 @@ export async function collectNamed(
     projectsWithoutMembers,
     projectTimes,
     named,
+    namedEarly,
     people,
     keys,
   };

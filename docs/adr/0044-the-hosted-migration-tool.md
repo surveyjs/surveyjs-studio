@@ -219,6 +219,19 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
 
+## Changed 2026-12-03
+
+The test migration's full `verify` reported two kinds of differences that were not:
+
+- **History the copy skipped:** the deep check compared a survey's history listing with the copy's, and a snapshot no
+  reader can read (point 8) is in the listing but not in the copy. The deep check now leaves out the entries whose text
+  the copy could not read, as the copy does.
+- **People named only after the marks:** an account that owned nothing at the copy, and so had no profile there, was
+  named by its first survey, created after the marks. `verify` judged the person by the user row's change time alone
+  and reported the missing profile and identity as differences. A person is now pending when the user row changed
+  after the marks or when only records after the marks name them (a survey's row, a member's or project's row, a
+  history snapshot, a view, a key holder's row); the next `delta` copies them with the survey.
+
 ## Changed 2026-12-01
 
 The test migration found survey definitions and history snapshots the old service stored in its JSON reader's lenient

@@ -71,6 +71,7 @@ import { fileLinks } from "./map/files.js";
 import { mapPeople } from "./map/people.js";
 import { createReport, phaseTimer, type Report } from "./map/report.js";
 import { HISTORY_KEEP, mapDeleted, mapHistory, mapResponse } from "./map/results.js";
+import { objectOf } from "./map/text.js";
 import { mapView } from "./map/views.js";
 import { mapSurvey } from "./map/surveys.js";
 import { changedAfterMarks, markOf, type HighWaterMarks, type SourceStore } from "./marks.js";
@@ -345,16 +346,16 @@ export async function runVerify(
     report: quiet(),
     runStart,
     readsHistory: since === null ? () => true : (surveyId, row) => changedSinceFull(surveyId, row),
+    after,
   });
+  const historyAuthors = since === null ? [] : await target.historyAuthors();
   const mapped =
     since === null
       ? named
-      : mapPeople(
-          named.users,
-          new Set([...named.named, ...(await target.historyAuthors())]),
-          runStart,
-          quiet(),
-        );
+      : mapPeople(named.users, new Set([...named.named, ...historyAuthors]), runStart, quiet());
+  // Someone only changes after the marks name (an account's first survey, say) is not copied
+  // until the next delta: pending, as the change itself. The target's history is the copy's.
+  const namedEarly = new Set([...named.namedEarly, ...historyAuthors]);
   const userRows = new Map(named.users.map((row) => [row.id.toLowerCase(), row]));
   const people = new Map(mapped.people.map((person) => [person.id, person]));
   const keys = new Map(mapped.keys.map((key) => [key.userId, key]));
@@ -364,7 +365,7 @@ export async function runVerify(
   await inParallel(mapped.people, concurrency, async (person) => {
     const ids = { userId: person.id };
     const row = userRows.get(person.id)!;
-    const changed = after("users", row.timestamp);
+    const changed = after("users", row.timestamp) || !namedEarly.has(person.id);
     const [stored, identities, storedKey] = await Promise.all([
       targetProviders.users.getUser(person.id),
       target.identitiesOf(person.id),
@@ -1197,8 +1198,15 @@ export async function runVerify(
     }
 
     const page = await sourceProviders.surveys.listHistory({ surveyId, limit: HISTORY_KEEP });
+    // The app reads a snapshot no reader can read as an empty survey; the copy skips it (point 8):
+    // the copy's own read of the texts names those entries, and they are not expected.
+    const unreadable = new Set(
+      (await source.historyNewest(surveyId, HISTORY_KEEP, rec.record.legacyPublishId))
+        .filter(({ text }) => objectOf(text) === null)
+        .map(({ entry }) => entry.id.toLowerCase()),
+    );
     const entries: Parameters<typeof expectedHistory>[1][number][] = [];
-    for (const entry of page.items) {
+    for (const entry of page.items.filter((item) => !unreadable.has(item.id.toLowerCase()))) {
       const snapshot = await sourceProviders.surveys.getHistorySnapshot(surveyId, entry.id);
       entries.push({ entry, snapshot });
     }
