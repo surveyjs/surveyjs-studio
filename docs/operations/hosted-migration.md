@@ -330,7 +330,8 @@ is corrected and a `delta` or `copy --full` runs again.
 - **People:** an account the migration did not create (an administrator, an account made at sign-in) is noted, not a
   difference; so is a person the copy could not write because the target holds their email or sign-in. Of a profile
   somebody has used since the copy, only what the migration owns is compared. A profile the migration created that the
-  source no longer names is a difference until `reconcile` removes it.
+  source no longer names is a difference until `reconcile` removes it. A person only changes after the marks name (an
+  account's first survey, say) is pending, as the change itself is.
 - **Not copied, by decision:** `verify` flags any key revocation made in Studio, API tokens, and uploaded files that
   belong to no survey, as differences. Production has none. If one appears, someone used the target, or the source has
   a kind of data this tool does not know: stop and find out.

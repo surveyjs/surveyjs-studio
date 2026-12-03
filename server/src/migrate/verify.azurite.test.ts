@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BlobServiceClient } from "@azure/storage-blob";
+import sql from "mssql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashCredential } from "../credentials/format.js";
 import { newFileId } from "../domain/file-id.js";
@@ -297,6 +298,94 @@ afterAll(async () => {
 });
 
 describe("verify against a copy of the local replica", () => {
+  it("is green when the copy skipped a history snapshot no reader can read (the deep check skips it too)", async () => {
+    const point = "99999999-0000-4000-8000-a0000000c001";
+    await putBlob("surveyjsonhistory", `${CAMPAIGN}/${point}`, '{ pages: [ { name: "cut', {
+      savedat: "2026-11-20T09:00:00.000Z",
+    });
+    // Blob times are whole seconds: before the marks of the copy below.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const into = await newTarget();
+    try {
+      const report = await copyFromReplica(into, fixtures, { marginMs: 0 });
+      expect(report.counts()["skipped:history_entry"]).toBe(1);
+      const { ok, json } = await verify({ into });
+      expect(json.differences).toEqual([]);
+      expect(ok).toBe(true);
+    } finally {
+      await into.close();
+      await blobs
+        .getContainerClient("surveyjsonhistory")
+        .deleteBlob(`${CAMPAIGN}/${point}`)
+        .catch(() => undefined);
+    }
+  });
+
+  it("lists an account whose first survey came after the marks as pending, and is green after delta", async () => {
+    // At the copy the account owns nothing and holds no key: nothing names it, so the copy
+    // writes no profile. Its first survey, after the marks, names it.
+    const userId = "11111111-0000-4000-8000-a0000000c002";
+    const surveyId = "22222222-0000-4000-8000-a0000000c002";
+    const pool = await new sql.ConnectionPool(config.sqlConnectionString).connect();
+    const into = await newTarget();
+    const source = openReplicaSource(fixtures);
+    try {
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, userId)
+        .input("at", sql.DateTime, new Date(Date.now() - 60_000))
+        .query(
+          "INSERT INTO Users (id, email, displayname, [timestamp]) " +
+            "VALUES (@id, 'first-survey@example.com', NULL, @at)",
+        );
+      await copyFromReplica(into, fixtures, { marginMs: 0 });
+      // The clock of the marks counts whole seconds: a second later, the survey is after them.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      const now = new Date();
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, surveyId)
+        .input("user", sql.UniqueIdentifier, userId)
+        .input("post", sql.UniqueIdentifier, "33333333-0000-4000-8000-a0000000c002")
+        .input("result", sql.UniqueIdentifier, "44444444-0000-4000-8000-a0000000c002")
+        .input("now", sql.DateTime, now)
+        .query(
+          "INSERT INTO Surveys (id, name, userid, creatorid, postid, resultid, createdat, [timestamp]) " +
+            "VALUES (@id, 'First', @user, @user, @post, @result, @now, @now)",
+        );
+      await putBlob("surveyjson", surveyId, JSON.stringify({ title: "First" }));
+
+      const before = await verify({ into });
+      expect(before.json.differences).toEqual([]);
+      expect(before.ok).toBe(true);
+      expect(before.json.pending).toContainEqual({ check: "people", ids: { userId } });
+      expect(before.json.pending).toContainEqual({ check: "surveys", ids: { surveyId } });
+
+      await runDelta(source, into.target, { report: createReport(), marginMs: 0 });
+      await runReconcile(source, into.target, { report: createReport(), full: false, marginMs: 0 });
+      const after = await verify({ into });
+      expect(after.json.differences).toEqual([]);
+      expect(after.json.pending).toEqual([]);
+      expect(after.ok).toBe(true);
+    } finally {
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, surveyId)
+        .query("DELETE FROM Surveys WHERE id = @id");
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, userId)
+        .query("DELETE FROM Users WHERE id = @id");
+      await pool.close();
+      await blobs
+        .getContainerClient("surveyjson")
+        .deleteBlob(surveyId)
+        .catch(() => undefined);
+      await source.close();
+      await into.close();
+    }
+  }, 180_000);
+
   it("copies a survey the old service stored in its reader's lenient syntax, content included, and is green", async () => {
     // Old Creator text: bare property names; a comment, single quotes and a trailing comma too.
     const definitionText =
