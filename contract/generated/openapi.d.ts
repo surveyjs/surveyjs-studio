@@ -339,8 +339,9 @@ export interface paths {
         /**
          * List the instance's users
          * @description Instance admins only (`403 forbidden` otherwise). Every local account, with its
-         *     status, instance role and last sign-in, ordered by email. `501` when the instance
-         *     has no local accounts (`USER_DIRECTORY=local`).
+         *     status, instance role and last sign-in, ordered by email. `email`, `name` and
+         *     `instanceRole` narrow the list; an account is listed when it matches every one
+         *     given. `501` when the instance has no local accounts (`USER_DIRECTORY=local`).
          */
         get: operations["listUsers"];
         put?: never;
@@ -2934,6 +2935,12 @@ export interface operations {
     listUsers: {
         parameters: {
             query?: {
+                /** @description Only accounts whose email contains this text, ignoring case. */
+                email?: string;
+                /** @description Only accounts whose display name contains this text, ignoring case. */
+                name?: string;
+                /** @description Only accounts with this instance role. */
+                instanceRole?: components["schemas"]["InstanceRole"];
                 /** @description Page size. */
                 limit?: components["parameters"]["Limit"];
                 /** @description The `nextCursor` value from the previous page. */

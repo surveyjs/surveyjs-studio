@@ -1,4 +1,9 @@
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { components } from "@surveyjs-studio/contract/types";
 import { client, toApiError } from "./client";
 
@@ -8,32 +13,51 @@ export type LinkedIdentity = components["schemas"]["LinkedIdentity"];
 type AdminUserCreate = components["schemas"]["AdminUserCreate"];
 type AdminUserPatch = components["schemas"]["AdminUserPatch"];
 
-const PAGE_SIZE = 200;
+const PAGE_SIZE = 50;
 const MERGE_PATCH = { "Content-Type": "application/merge-patch+json" };
+
+/** What the Users page searches for; an empty text is no filter. */
+export interface UserFilter {
+  readonly email: string;
+  readonly name: string;
+  readonly adminsOnly: boolean;
+}
+
+/** Whether the filter narrows the list at all: the page lists no one before it does. */
+export const isFilterSet = ({ email, name, adminsOnly }: UserFilter) =>
+  email.trim() !== "" || name.trim() !== "" || adminsOnly;
 
 export const adminKeys = {
   users: ["admin", "users"] as const,
+  search: (filter: UserFilter) => ["admin", "users", "search", filter] as const,
   identities: (userId: string) => ["admin", "users", userId, "identities"] as const,
 };
 
-/** Every user of the instance, as one array: follows `nextCursor` until the last page. */
-export const usersQueryOptions = queryOptions({
-  queryKey: adminKeys.users,
-  queryFn: async ({ signal }) => {
-    const users: AdminUser[] = [];
-    let cursor: string | undefined;
-    do {
+/** The users that match the filter, a page at a time (`fetchNextPage` follows `nextCursor`). */
+export const usersSearchQueryOptions = (filter: UserFilter) =>
+  infiniteQueryOptions({
+    queryKey: adminKeys.search(filter),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      const email = filter.email.trim();
+      const name = filter.name.trim();
       const { data, error, response } = await client.GET("/admin/users", {
-        params: { query: { limit: PAGE_SIZE, cursor } },
+        params: {
+          query: {
+            limit: PAGE_SIZE,
+            cursor: pageParam,
+            email: email === "" ? undefined : email,
+            name: name === "" ? undefined : name,
+            instanceRole: filter.adminsOnly ? "admin" : undefined,
+          },
+        },
         signal,
       });
       if (!response.ok || data === undefined) throw toApiError(error, response);
-      users.push(...data.items);
-      cursor = data.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return users;
-  },
-});
+      return data;
+    },
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
 
 /**
  * Each write reads the list again when it is done, also when it failed; the users' sign-ins too

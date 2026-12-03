@@ -116,9 +116,13 @@ const link = {
   expiresAt: "2026-11-05T10:00:00.000Z",
 };
 
-/** The admin API on the test server, keeping each request's method, path and body. */
-function adminHandlers() {
+/**
+ * The admin API on the test server, keeping each write's method, path and body, and each list
+ * request's query. The list filters as the server does, `pageSize` users a page.
+ */
+function adminHandlers({ pageSize = 50, delay = Promise.resolve() } = {}) {
   const requests: { method: string; path: string; body: unknown }[] = [];
+  const searches: Record<string, string>[] = [];
   const keep = async (request: Request) => {
     const text = await request.text();
     requests.push({
@@ -128,9 +132,24 @@ function adminHandlers() {
     });
   };
   const handlers = [
-    mswHttp.get("*/api/v1/admin/users", () =>
-      HttpResponse.json({ items: users, nextCursor: null }),
-    ),
+    mswHttp.get("*/api/v1/admin/users", async ({ request }) => {
+      const query = Object.fromEntries(new URL(request.url).searchParams);
+      searches.push(query);
+      await delay;
+      const found = users.filter(
+        (user) =>
+          (!query["email"] || user.email.includes(query["email"].toLowerCase())) &&
+          (!query["name"] ||
+            user.displayName.toLowerCase().includes(query["name"].toLowerCase())) &&
+          (!query["instanceRole"] || user.instanceRole === query["instanceRole"]),
+      );
+      const from = Number(query["cursor"] ?? 0);
+      const next = from + pageSize;
+      return HttpResponse.json({
+        items: found.slice(from, next),
+        nextCursor: next < found.length ? String(next) : null,
+      });
+    }),
     mswHttp.post("*/api/v1/admin/users", async ({ request }) => {
       await keep(request);
       return HttpResponse.json(
@@ -174,7 +193,30 @@ function adminHandlers() {
       },
     ),
   ];
-  return { handlers, requests };
+  return { handlers, requests, searches };
+}
+
+/** Fills the search bar and runs the search. */
+async function searchUsers({
+  email = "",
+  name = "",
+  adminsOnly = false,
+}: {
+  email?: string;
+  name?: string;
+  adminsOnly?: boolean;
+}) {
+  fireEvent.change(await screen.findByLabelText("Email contains"), { target: { value: email } });
+  fireEvent.change(screen.getByLabelText("Name contains"), { target: { value: name } });
+  const admins = screen.getByLabelText<HTMLInputElement>("Instance admins only");
+  if (admins.checked !== adminsOnly) fireEvent.click(admins);
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+}
+
+/** Opens the Users page and lists every test user: each has an example.test email. */
+async function openUsers() {
+  renderApp("/admin/users");
+  await searchUsers({ email: "example.test" });
 }
 
 beforeEach(() => {
@@ -205,13 +247,104 @@ describe("the Users page", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("lists the users with their role, status and last sign-in", async () => {
+  it("lists no one until a search, and shows a spinner while it runs", async () => {
+    let release = () => {};
+    const delay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { handlers, searches } = adminHandlers({ delay });
+    server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
+    renderApp("/admin/users");
+
+    expect(
+      await screen.findByText(
+        "Search by part of an email or a name, or tick Instance admins only, to list users.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    const search = screen.getByRole<HTMLButtonElement>("button", { name: "Search" });
+    expect(search.disabled).toBe(true);
+    expect(searches).toEqual([]);
+
+    fireEvent.change(screen.getByLabelText("Name contains"), { target: { value: "  NI " } });
+    expect(search.disabled).toBe(false);
+    fireEvent.click(search);
+    expect((await screen.findByRole("status")).textContent).toBe("Searching…");
+    release();
+
+    const nina = await screen.findByRole("row", { name: /Nina/ });
+    expect(within(nina).getByText("nina@example.test")).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(2); // the header and Nina
+    expect(searches).toEqual([{ limit: "50", name: "NI" }]);
+  });
+
+  it("finds by part of an email, and the instance admins only", async () => {
+    const { handlers, searches } = adminHandlers();
+    server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
+    renderApp("/admin/users");
+
+    await searchUsers({ email: "REX@" });
+    expect(await screen.findByRole("row", { name: /Rex/ })).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+
+    await searchUsers({ adminsOnly: true });
+    expect(await screen.findByRole("row", { name: /Olivia Owner/ })).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(searches).toEqual([
+      { limit: "50", email: "REX@" },
+      { limit: "50", instanceRole: "admin" },
+    ]);
+
+    await searchUsers({ email: "nobody" });
+    expect(await screen.findByText("No users match the search.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+
+    // Clear empties the bar and the list.
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Email contains").value).toBe("");
+    expect(screen.queryByText("No users match the search.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
+
+  it("loads the matches a page at a time", async () => {
+    const { handlers, searches } = adminHandlers({ pageSize: 4 });
+    server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
+    await openUsers();
+
+    await screen.findByRole("row", { name: /Nina/ });
+    expect(screen.getAllByRole("row")).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("row", { name: /Dora/ })).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(7);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(searches.map((query) => query["cursor"])).toEqual([undefined, "4"]);
+  });
+
+  it("opens the create form from the header, and closes it on Cancel", async () => {
     server.use(
       configHandler(passwordConfig),
       meHandler(instanceAdmin),
       ...adminHandlers().handlers,
     );
     renderApp("/admin/users");
+
+    const header = await screen.findByRole("button", { name: "Create user" });
+    fireEvent.click(header);
+    const form = screen.getByRole("region", { name: "New user" });
+    expect(within(form).getByLabelText("Email")).toBeTruthy();
+    expect(within(form).getByLabelText("Instance admin")).toBeTruthy();
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("region", { name: "New user" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Create user" })).toBeTruthy();
+  });
+
+  it("lists the users with their role, status and last sign-in", async () => {
+    server.use(
+      configHandler(passwordConfig),
+      meHandler(instanceAdmin),
+      ...adminHandlers().handlers,
+    );
+    await openUsers();
     const nina = await screen.findByRole("row", { name: /Nina/ });
     expect(within(nina).getByText("nina@example.test")).toBeTruthy();
     expect(within(nina).getByText("Invited")).toBeTruthy();
@@ -235,7 +368,7 @@ describe("the Users page", () => {
     const { handlers, requests } = adminHandlers();
     server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderApp("/admin/users");
+    await openUsers();
 
     const nina = await screen.findByRole("row", { name: /Nina/ });
     const toggle = within(nina).getByRole("button", { name: "Sign-ins" });
@@ -270,7 +403,7 @@ describe("the Users page", () => {
       meHandler(instanceAdmin),
       ...adminHandlers().handlers,
     );
-    renderApp("/admin/users");
+    await openUsers();
     const me = await screen.findByRole("row", { name: /Olivia Owner/ });
     fireEvent.click(within(me).getByRole("button", { name: "Sign-ins" }));
     expect(
@@ -283,7 +416,7 @@ describe("the Users page", () => {
     const { handlers, requests } = adminHandlers();
     server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    renderApp("/admin/users");
+    await openUsers();
 
     const me = await screen.findByRole("row", { name: /Olivia Owner/ });
     fireEvent.click(within(me).getByRole("button", { name: "Delete" }));
@@ -318,7 +451,7 @@ describe("the Users page", () => {
       ...adminHandlers().handlers,
     );
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderApp("/admin/users");
+    await openUsers();
 
     const nina = await screen.findByRole("row", { name: /Nina/ });
     const disable = within(nina).getByRole("button", { name: "Disable" });
@@ -347,7 +480,7 @@ describe("the Users page", () => {
     // Outside a secure context there is no clipboard.
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderApp("/admin/users");
+    await openUsers();
 
     const nina = await screen.findByRole("row", { name: /Nina/ });
     fireEvent.click(within(nina).getByRole("button", { name: "Reset password" }));
@@ -371,6 +504,9 @@ describe("the Users page", () => {
     renderApp("/admin/users");
 
     await screen.findByRole("heading", { level: 1, name: "Users" });
+    // The form shows only once Create user is chosen.
+    expect(screen.queryByLabelText("Email")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create user" }));
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "new@example.test" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
     fireEvent.click(screen.getByLabelText("Instance admin"));
@@ -379,6 +515,8 @@ describe("the Users page", () => {
     const shown = await screen.findByRole("status");
     expect(within(shown).getByDisplayValue(link.url)).toBeTruthy();
     expect(shown.textContent).toContain("only now");
+    // The form closes once the user is made; Create user is back in the header.
+    expect(screen.queryByLabelText("Email")).toBeNull();
     expect(requests).toEqual([
       {
         method: "POST",
@@ -398,7 +536,7 @@ describe("the Users page", () => {
     const { handlers, requests } = adminHandlers();
     server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    renderApp("/admin/users");
+    await openUsers();
 
     const nina = await screen.findByRole("row", { name: /Nina/ });
     fireEvent.click(within(nina).getByRole("button", { name: "Delete" }));
@@ -416,7 +554,7 @@ describe("the Users page", () => {
     const { handlers, requests } = adminHandlers();
     server.use(configHandler(passwordConfig), meHandler(instanceAdmin), ...handlers);
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderApp("/admin/users");
+    await openUsers();
 
     const nina = await screen.findByRole("row", { name: /Nina/ });
     fireEvent.click(within(nina).getByRole("button", { name: "Disable" }));
@@ -452,7 +590,7 @@ describe("the Users page", () => {
       ...adminHandlers().handlers,
     );
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderApp("/admin/users");
+    await openUsers();
 
     const me = await screen.findByRole("row", { name: /Olivia Owner/ });
     fireEvent.click(within(me).getByRole("button", { name: "Make user" }));

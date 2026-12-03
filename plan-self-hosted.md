@@ -641,3 +641,10 @@ Starts after: Phase 1 ([plan.md](plan.md) Steps 1–14, done 2026-10-23). It run
 - spec-self-hosted open question 1, the branding-bound licence key, is discussed before Step 6. It blocks publishing the image in Step 7, but no other development step. The other questions are decided.
 - Registry accounts (Step 7), and hosting, DNS and the domain key for the sandbox (Step 10).
 - plan.md Step 12 (the account seam) and Step 14 (the production image) must be merged first.
+
+## Later improvements
+
+Improvements found after the steps were merged. They are not scheduled yet.
+
+- **The Users page keeps its search in the URL** (found 2026-12-03). The page lists no one until the admin searches, and the search lives only in the page's state: a reload, or Back after leaving the page, empties it again. Keeping `email`, `name` and the instance-admins box in the URL's query (`/admin/users?email=…`) would keep the results across a reload and make a search a link.
+- **The user search filters in the database** (found 2026-12-03). `GET /admin/users?email=&name=&instanceRole=` reads every account (`LocalAccountStore.listAccounts`) and filters and pages them in memory. That is fine for thousands of accounts; for many more, the filters and the cursor belong in the store's SQL query, with the same case-insensitive match on every dialect.

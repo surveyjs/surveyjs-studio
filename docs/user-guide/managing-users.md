@@ -14,7 +14,13 @@ Open it from the account menu: hover over your name and choose **Users** (in the
 **Users** link in the header). Only instance admins see the item. Anyone else who opens
 `/admin/users` reads "Only instance admins can manage users."
 
-The table lists every user, ordered by email:
+The page lists no one until you search, so it opens at once however many users there are. In the
+search bar, enter part of an email, part of a name, or both, or tick **Instance admins only**, and
+choose **Search**. Letters match whatever their case, and a user is listed when they match all you
+entered. **Searching…** shows while the list loads. The table shows the first 50 matches, ordered
+by email: **Show more** under it loads the next 50. **Clear** empties the search bar and the list.
+
+The table lists the users found:
 
 | Column       | Shows                                                                                                    |
 | ------------ | -------------------------------------------------------------------------------------------------------- |
@@ -39,22 +45,24 @@ as their last sign-in said. They cannot sign in, whatever the status, and **Enab
 only surveyjs.io does.
 
 Each action asks you to confirm first. When the server refuses one, the reason appears above the
-table. While an action runs, the buttons of that row are off, so a second click sends nothing.
+search bar. While an action runs, the buttons of that row are off, so a second click sends nothing.
 
 ## Create a user
 
 There is no email: you send each user their link yourself.
 
-1. Enter the user's **Email** and **Name**. Tick **Instance admin** to make them one.
-2. Choose **Create user**. The user appears in the table as **Invited**.
-3. A box shows their **set-password link**. Choose **Copy link** and send it to them, by chat or
+1. Choose **Create user**, beside the page's title. The **New user** form opens.
+2. Enter the user's **Email** and **Name**. Tick **Instance admin** to make them one.
+3. Choose **Create user** under the form. The form closes, and the user is **Invited** (search for
+   them to see their row). **Cancel** closes the form without creating anyone.
+4. A box shows their **set-password link**. Choose **Copy link** and send it to them, by chat or
    email. The link is shown **only now**: once you choose **Done**, it is gone. If you lose it,
    reset the user's password to get a new one.
 
    On a page served over plain HTTP, the browser does not let the page copy. **Copy link** then
    selects the link and says so: press Ctrl+C (⌘C on a Mac) to copy it.
 
-4. The user opens the link, enters a password twice, and chooses **Set password**. They are now
+5. The user opens the link, enters a password twice, and chooses **Set password**. They are now
    **Active** and land signed in; later they sign in on the **Sign in** page.
 
 A link works **once** and expires after **7 days**. An email that already has an account is

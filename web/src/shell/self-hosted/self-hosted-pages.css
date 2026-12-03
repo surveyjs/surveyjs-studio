@@ -740,6 +740,24 @@
   font-size: inherit;
 }
 
+/* The Users page (`studio-users-page`, UsersPage.tsx): its page-level buttons (the site's small
+   size, as Create user, Search or Show more) have the text's size, a table row's (x-small) stays
+   compact, and a primary one (the site's brand-primary class) is filled, as a submit button. */
+.sh-app .studio-users-page button.v2-class---button--small {
+  padding: 6px 14px;
+  font-size: inherit;
+}
+
+.sh-app .studio-users-page button.v2-class---button--brand-primary {
+  border-color: var(--sh-accent-text);
+  background: var(--sh-accent-text);
+  color: #fff;
+
+  &:hover {
+    filter: brightness(1.1);
+  }
+}
+
 /* The account and Users pages sit in the site's page container (my-surveys.scss) for the
    surveyjs-site shell, as My Surveys does; `studio-form-page` (AccountForm.tsx) tells them apart.
    Here .sh-content lays them out, so the plain shell's padding is dropped. */
