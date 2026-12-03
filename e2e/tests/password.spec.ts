@@ -108,11 +108,18 @@ test.describe.serial("the first admin", () => {
       .click();
     await expect(page.getByRole("heading", { level: 1, name: "Users" })).toBeVisible();
 
-    // Create Una: the link is shown once.
-    await page.getByLabel("Email").fill(unaUser.email);
-    await page.getByLabel("Name").fill(unaUser.name);
+    // Create Una from the header's form: the link is shown once.
+    await page.getByRole("button", { name: "Create user" }).click();
+    await page.getByLabel("Email", { exact: true }).fill(unaUser.email);
+    await page.getByLabel("Name", { exact: true }).fill(unaUser.name);
     await page.getByRole("button", { name: "Create user" }).click();
     const invitation = await shownLink(page);
+    // The list shows no one until a search; a reload empties it again.
+    const findUna = async () => {
+      await page.getByLabel("Email contains").fill(unaUser.email);
+      await page.getByRole("button", { name: "Search" }).click();
+    };
+    await findUna();
     const unaRow = page.getByRole("row", { name: new RegExp(unaUser.name) });
     await expect(unaRow).toContainText("Invited");
 
@@ -121,6 +128,7 @@ test.describe.serial("the first admin", () => {
     await setPasswordWith(una, invitation, UNA_PASSWORD);
     await expect(unaTrigger(una)).toBeVisible({ timeout: 30_000 });
     await page.reload();
+    await findUna();
     await expect(unaRow).toContainText("Active");
 
     // Her sign-ins: the password, nothing linked.
@@ -142,6 +150,7 @@ test.describe.serial("the first admin", () => {
     await setPasswordWith(una, reset, UNA_NEW_PASSWORD);
     await expect(unaTrigger(una)).toBeVisible({ timeout: 30_000 });
     await page.reload();
+    await findUna();
     await expect(unaRow).toContainText("Active");
 
     // Disabled, she is signed out and cannot sign in; enabled, she can again.

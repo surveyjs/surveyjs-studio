@@ -520,11 +520,24 @@ paths:
       summary: List the instance's users
       description: |
         Instance admins only (`403 forbidden` otherwise). Every local account, with its
-        status, instance role and last sign-in, ordered by email. `501` when the instance
-        has no local accounts (`USER_DIRECTORY=local`).
+        status, instance role and last sign-in, ordered by email. `email`, `name` and
+        `instanceRole` narrow the list; an account is listed when it matches every one
+        given. `501` when the instance has no local accounts (`USER_DIRECTORY=local`).
       security:
         - cookieAuth: []
       parameters:
+        - name: email
+          in: query
+          description: Only accounts whose email contains this text, ignoring case.
+          schema: { type: string, minLength: 1, maxLength: 320 }
+        - name: name
+          in: query
+          description: Only accounts whose display name contains this text, ignoring case.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: instanceRole
+          in: query
+          description: Only accounts with this instance role.
+          schema: { $ref: '#/components/schemas/InstanceRole' }
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Cursor' }
       responses:

@@ -1,5 +1,6 @@
-/* The Users page: the create form in a row, the one-time link box, and the user table. Colours
-   are the site's (color-styles.scss); the plain shell gets the same layout. */
+/* The Users page: the header with Create user, the create panel, the one-time link box, the search
+   bar and the user table. Colours are the site's (color-styles.scss); the plain shell gets the same
+   layout. */
 
 /* The plain shell's page layout: a margin and a centred column, by padding alone. :where() keeps
    it below the site's page container (my-surveys.scss, Section-Size), which sets every padding,
@@ -14,18 +15,137 @@
   gap: 16px;
 }
 
-.create {
+/* The title and Create user on one line; the header's own margin is the page's gap here. */
+.header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+}
+
+/* Above the shells' own header margin (self-hosted-pages.css). */
+.page > .header > header {
+  margin: 0;
+}
+
+.header > button,
+.buttons button,
+.more button {
+  width: auto;
+  white-space: nowrap;
+}
+
+.intro {
+  margin: 0;
+}
+
+/* The create form, opened from the header: a panel above the search. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 20px;
+  border: 1px solid #d6d6d6; /* $Border--Border-Default */
+  border-radius: 4px;
+}
+
+.panel p {
+  margin: 0;
+}
+
+.panelTitle {
+  margin: 0;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* The create form: the two texts side by side, then the checkbox, then the buttons. */
+.create {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+}
+
+/* The search bar: the texts grow, the checkbox and the buttons keep their size. */
+.search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px;
+  border: 1px solid #d6d6d6; /* $Border--Border-Default */
+  border-radius: 4px;
+  background: #f7f7f7; /* $General--Backcolor-Dim */
+}
+
+.searchInput {
+  flex: 1 1 14rem;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .checkbox {
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
   accent-color: #19b394; /* $Primary--Primary */
+}
+
+.hint {
+  margin: 0;
+  color: #767676; /* $Foreground--Foreground-Light */
+}
+
+/* "Searching…": a small spinner before the text. */
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 2px solid #19b394; /* $Primary--Primary */
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+}
+
+.more {
+  display: flex;
+  justify-content: center;
 }
 
 .link {
@@ -131,4 +251,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* The search's outcome: a hint, the spinner, or the table and Show more. */
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }

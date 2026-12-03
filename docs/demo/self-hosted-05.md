@@ -29,18 +29,21 @@ to `the admin's own new password` when asked (as in [the Step 4 demo](self-hoste
 ## 1. Create a user, who sets a password and signs in (checklist 1)
 
 1. Hover over **first-admin** and choose **Users**.
-   - **Check:** the **Users** page lists the seed's users, **Ivy Instance** and **first-admin** as **Admin**, the others
-     as **User**, with their status and last sign-in.
-2. Enter `una@example.test` and `Una User`, and click **Create user**.
+   - **Check:** the **Users** page lists no one yet. Tick **Instance admins only** and click **Search**: **Ivy
+     Instance** and **first-admin** are listed as **Admin**, with their status and last sign-in. Untick it.
+2. Click **Create user** beside the title, enter `una@example.test` and `Una User`, and click **Create user** under the
+   form.
    - **Check:** a box shows **The set-password link for Una User**, says it is shown only now, and gives the expiry
-     date 7 days ahead. **Una User** is in the table as **Invited**.
+     date 7 days ahead. Enter `una` in **Email contains…** and click **Search**: **Una User** is listed as
+     **Invited**.
 3. Click **Copy link**. **Check:** "Copied." Then click **Done**: the link is gone from the page.
 4. Paste the link into the private window. **Check:** the **Set your password** page.
 5. Enter `Una's first long password` twice and click **Set password**.
    - **Check:** Una lands signed in: My Surveys opens with **Una User** in the header, and her account menu has no
      **Users** item.
 6. In the private window open <http://localhost:5173/admin/users>. **Check:** "Only instance admins can manage users."
-7. Reload the Users page in the first browser. **Check:** Una is **Active**, with a last sign-in.
+7. Reload the Users page in the first browser and search for `una` again. **Check:** Una is **Active**, with a last
+   sign-in.
 
 ## 2. Reset Una's password (checklist 2)
 

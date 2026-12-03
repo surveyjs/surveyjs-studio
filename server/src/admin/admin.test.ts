@@ -258,6 +258,41 @@ describe("the instance admin's user management", () => {
     expect(emails).toContain("instance-admin@example.com");
   });
 
+  it("narrows the list by email, name and instance role, ignoring case", async () => {
+    const { admin, as } = await start();
+    const create = (email: string, displayName: string, instanceRole: "admin" | "user") =>
+      as(admin, "POST", "/admin/users", { email, displayName, instanceRole });
+    await create("ann.lee@north.test", "Ann Lee", "user");
+    await create("bob@north.test", "Bob Annan", "admin");
+    await create("cy@south.test", "Cy", "user");
+    const emails = async (query: string) => {
+      const page = await as(admin, "GET", `/admin/users?${query}`);
+      expect(page.statusCode).toBe(200);
+      return page.json<{ items: { email: string }[] }>().items.map((user) => user.email);
+    };
+
+    expect(await emails("email=NORTH")).toEqual(["ann.lee@north.test", "bob@north.test"]);
+    expect(await emails("name=ann")).toEqual(["ann.lee@north.test", "bob@north.test"]);
+    expect(await emails("name=ann&instanceRole=admin")).toEqual(["bob@north.test"]);
+    expect(await emails("email=south&name=ann")).toEqual([]);
+    const users = await emails("instanceRole=user");
+    expect(users).toEqual(expect.arrayContaining(["ann.lee@north.test", "cy@south.test"]));
+    expect(users).not.toContain("bob@north.test");
+
+    // A cursor goes on within the same filters.
+    const first = await as(admin, "GET", "/admin/users?email=north&limit=1");
+    const { items, nextCursor } = first.json<{
+      items: { email: string }[];
+      nextCursor: string | null;
+    }>();
+    expect(items.map((user) => user.email)).toEqual(["ann.lee@north.test"]);
+    expect(await emails(`email=north&limit=1&cursor=${encodeURIComponent(nextCursor!)}`)).toEqual([
+      "bob@north.test",
+    ]);
+
+    expect((await as(admin, "GET", "/admin/users?instanceRole=owner")).statusCode).toBe(400);
+  });
+
   it("refuses the admin operations to a user who is not an instance admin", async () => {
     const { as, newUser } = await start();
     const { session } = await newUser("Uma");

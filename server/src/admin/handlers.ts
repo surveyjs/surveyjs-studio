@@ -2,7 +2,12 @@ import type { Handlers } from "../api.js";
 import { requireUser } from "../auth/authenticate.js";
 import type { ExternalMethod } from "../config.js";
 import type { AccountChange } from "../providers/types.js";
-import { createAdminService, type AdminServiceOptions, type AdminUserCreate } from "./service.js";
+import {
+  createAdminService,
+  type AdminServiceOptions,
+  type AdminUserCreate,
+  type AdminUserQuery,
+} from "./service.js";
 
 type UserParams = { userId: string };
 type IdentityParams = UserParams & { provider: ExternalMethod; subject: string };
@@ -12,8 +17,7 @@ export function createAdminHandlers(options: AdminServiceOptions): Handlers {
   const service = createAdminService(options);
 
   return {
-    listUsers: (request) =>
-      service.list(requireUser(request), request.query as { limit: number; cursor?: string }),
+    listUsers: (request) => service.list(requireUser(request), request.query as AdminUserQuery),
 
     createUser: async (request, reply) => {
       const created = await service.create(requireUser(request), request.body as AdminUserCreate);

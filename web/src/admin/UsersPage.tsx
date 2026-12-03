@@ -1,19 +1,22 @@
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 import { Field, FORM_PAGE_CLASS } from "../account/AccountForm";
 import { PROVIDER_NAMES } from "../account/authMethods";
 import {
+  adminKeys,
   identitiesQueryOptions,
+  isFilterSet,
   useCreateUser,
   useDeleteUser,
   useResetLink,
   useUnlinkIdentity,
   useUpdateUser,
-  usersQueryOptions,
+  usersSearchQueryOptions,
   type AdminUser,
   type LinkedIdentity,
   type PasswordLink,
+  type UserFilter,
 } from "../api/admin";
 import { ApiError } from "../api/client";
 import { currentUserQueryOptions } from "../api/session";
@@ -54,10 +57,11 @@ const date = (iso: string) =>
 
 // The site's page container, as My Surveys has (its margins and width in the surveyjs-site shell);
 // the plain shell's layout is this module's.
-const PAGE = `v2-class---my-surveys-page__container ${FORM_PAGE_CLASS} ${styles.container} ${styles.page}`;
+// `studio-users-page` is for the self-hosted shell's stylesheet (self-hosted-pages.css).
+const PAGE = `v2-class---my-surveys-page__container ${FORM_PAGE_CLASS} studio-users-page ${styles.container} ${styles.page}`;
 
 // The site's button classes (button.scss), as the account forms use them.
-const PRIMARY = "v2-class---button v2-class---button--brand-primary v2-class---button--medium";
+const PRIMARY = "v2-class---button v2-class---button--brand-primary v2-class---button--small";
 const SECONDARY = "v2-class---button v2-class---button--brand-secondary v2-class---button--small";
 const ACTION = "v2-class---button v2-class---button--brand-secondary v2-class---button--x-small";
 const DANGER = "v2-class---button v2-class---button--alert-secondary v2-class---button--x-small";
@@ -329,20 +333,182 @@ function UserRow({
   );
 }
 
+const NO_FILTER: UserFilter = { email: "", name: "", adminsOnly: false };
+
+/** The filter as the search sends it: the texts without their surrounding spaces. */
+const trimmed = ({ email, name, adminsOnly }: UserFilter): UserFilter => ({
+  email: email.trim(),
+  name: name.trim(),
+  adminsOnly,
+});
+
 /**
- * The instance admin's Users page (S12–S18): every local account with its role, status and last
- * sign-in; a form that creates a user and shows their one-time link; and per user Make admin or
- * Make user, Disable or Enable, Reset password, their sign-ins with Unlink, and Delete, each after
- * a confirmation. There is no email: the admin sends each link themselves.
+ * The search bar: part of an email, part of a name, and instance admins only. Search runs it; the
+ * page lists no one before.
  */
-export function UsersPage({ currentUserId }: { currentUserId: string }) {
-  const { data: users } = useSuspenseQuery(usersQueryOptions);
-  const queryClient = useQueryClient();
-  const router = useRouter();
-  const createUser = useCreateUser();
+function UserSearch({
+  searching,
+  onSearch,
+  onClear,
+}: {
+  searching: boolean;
+  onSearch: (filter: UserFilter) => void;
+  onClear: (() => void) | null;
+}) {
+  const [draft, setDraft] = useState(NO_FILTER);
+  const ready = isFilterSet(draft);
+  return (
+    <form
+      role="search"
+      aria-label="Find users"
+      className={styles.search}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready) onSearch(trimmed(draft));
+      }}
+    >
+      <input
+        type="search"
+        className={`v2-class---text-edit__input ${styles.searchInput}`}
+        aria-label="Email contains"
+        placeholder="Email contains…"
+        autoComplete="off"
+        value={draft.email}
+        onChange={(event) => setDraft({ ...draft, email: event.target.value })}
+      />
+      <input
+        type="search"
+        className={`v2-class---text-edit__input ${styles.searchInput}`}
+        aria-label="Name contains"
+        placeholder="Name contains…"
+        autoComplete="off"
+        value={draft.name}
+        onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+      />
+      <label className={styles.checkbox}>
+        <input
+          type="checkbox"
+          checked={draft.adminsOnly}
+          onChange={(event) => setDraft({ ...draft, adminsOnly: event.target.checked })}
+        />
+        <span className="v2-class---checkbox__label">Instance admins only</span>
+      </label>
+      <div className={styles.buttons}>
+        <button
+          type="submit"
+          className={PRIMARY}
+          disabled={!ready || searching}
+          title={
+            ready ? undefined : "Enter part of an email or a name, or tick Instance admins only."
+          }
+        >
+          <ButtonText>Search</ButtonText>
+        </button>
+        {onClear && (
+          <button
+            type="button"
+            className={SECONDARY}
+            onClick={() => {
+              setDraft(NO_FILTER);
+              onClear();
+            }}
+          >
+            <ButtonText>Clear</ButtonText>
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** The create form, opened from the header: email, name and instance admin. */
+function CreateUserForm({
+  pending,
+  onCreate,
+  onCancel,
+}: {
+  pending: boolean;
+  onCreate: (email: string, displayName: string, makeAdmin: boolean) => Promise<unknown>;
+  onCancel: () => void;
+}) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [makeAdmin, setMakeAdmin] = useState(false);
+  const titleId = useId();
+  return (
+    <section className={styles.panel} aria-labelledby={titleId}>
+      <h2 id={titleId} className={styles.panelTitle}>
+        New user
+      </h2>
+      <p className="v2-class---paragraph">
+        You get a one-time link that sets their password: send it to them yourself.
+      </p>
+      <form
+        className={styles.create}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (pending) return;
+          void onCreate(email.trim(), displayName.trim(), makeAdmin);
+        }}
+      >
+        <div className={styles.fields}>
+          <Field label="Email" type="email" autoComplete="off" value={email} onChange={setEmail} />
+          <Field
+            label="Name"
+            type="text"
+            autoComplete="off"
+            value={displayName}
+            onChange={setDisplayName}
+          />
+        </div>
+        <label className={styles.checkbox}>
+          <input
+            type="checkbox"
+            checked={makeAdmin}
+            onChange={(event) => setMakeAdmin(event.target.checked)}
+          />
+          <span className="v2-class---checkbox__label">Instance admin</span>
+        </label>
+        <div className={styles.buttons}>
+          <button type="submit" className={PRIMARY} disabled={pending}>
+            <ButtonText>Create user</ButtonText>
+          </button>
+          <button type="button" className={SECONDARY} onClick={onCancel}>
+            <ButtonText>Cancel</ButtonText>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** A spinner and what it waits for, announced politely. */
+function Loading({ children }: { children: string }) {
+  return (
+    <p role="status" className={`v2-class---paragraph ${styles.loading}`}>
+      <span className={styles.spinner} aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+/**
+ * The instance admin's Users page (S12–S18). It lists no one up front: the admin searches by part
+ * of an email or a name, or for the instance admins, and the matches load a page at a time. Create
+ * user, in the header, opens a form that creates a user and shows their one-time link. Per user:
+ * Make admin or Make user, Disable or Enable, Reset password, their sign-ins with Unlink, and
+ * Delete, each after a confirmation. There is no email: the admin sends each link themselves.
+ */
+export function UsersPage({ currentUserId }: { currentUserId: string }) {
+  const queryClient = useQueryClient();
+  const router = useRouter();
+  const createUser = useCreateUser();
+  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<UserFilter | null>(null);
+  const results = useInfiniteQuery({
+    ...usersSearchQueryOptions(filter ?? NO_FILTER),
+    enabled: filter !== null,
+  });
   const [shown, setShown] = useState<{ name: string; link: PasswordLink } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The rows with a request in flight: a ref, as two clicks in one tick both see the old render.
@@ -359,18 +525,22 @@ export function UsersPage({ currentUserId }: { currentUserId: string }) {
     }
   };
 
-  const create = () =>
+  const create = (email: string, displayName: string, makeAdmin: boolean) =>
     run(async () => {
       const created = await createUser.mutateAsync({
-        email: email.trim(),
-        displayName: displayName.trim(),
+        email,
+        displayName,
         instanceRole: makeAdmin ? "admin" : "user",
       });
       setShown({ name: created.user.displayName, link: created.link });
-      setEmail("");
-      setDisplayName("");
-      setMakeAdmin(false);
+      setCreating(false);
     }, "Could not create the user. Please try again.");
+
+  /** Runs a search from the first page, with the spinner: also again for the same filter. */
+  const search = (next: UserFilter) => {
+    void queryClient.resetQueries({ queryKey: adminKeys.search(next), exact: true });
+    setFilter(next);
+  };
 
   const rowActions = (userId: string): RowActions => ({
     busy: busy.has(userId),
@@ -392,52 +562,29 @@ export function UsersPage({ currentUserId }: { currentUserId: string }) {
     await router.invalidate();
   };
 
-  return (
-    <article className="v2-class---my-surveys-page">
-      <div className={PAGE}>
-        <PageHeader title="Users" />
-        <p className="v2-class---paragraph">
-          Create a user to get a one-time link that sets their password, and send it to them
-          yourself. Instance admins manage the users and every project.
-        </p>
+  const users = results.data?.pages.flatMap((page) => page.items) ?? [];
 
-        <form
-          className={styles.create}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (createUser.isPending) return;
-            void create();
-          }}
-        >
-          <Field label="Email" type="email" autoComplete="off" value={email} onChange={setEmail} />
-          <Field
-            label="Name"
-            type="text"
-            autoComplete="off"
-            value={displayName}
-            onChange={setDisplayName}
-          />
-          <label className={styles.checkbox}>
-            <input
-              type="checkbox"
-              checked={makeAdmin}
-              onChange={(event) => setMakeAdmin(event.target.checked)}
-            />
-            <span className="v2-class---checkbox__label">Instance admin</span>
-          </label>
-          <button type="submit" className={PRIMARY} disabled={createUser.isPending}>
-            <ButtonText size="medium">Create user</ButtonText>
-          </button>
-        </form>
-
-        {shown && <LinkBox name={shown.name} link={shown.link} onDone={() => setShown(null)} />}
-        {error !== null && (
-          <p role="alert" className={styles.error}>
-            {error}
-          </p>
-        )}
-
-        <div className={styles.tableBox}>
+  let list;
+  if (filter === null) {
+    list = (
+      <p className={`v2-class---paragraph ${styles.hint}`}>
+        Search by part of an email or a name, or tick Instance admins only, to list users.
+      </p>
+    );
+  } else if (results.isPending) {
+    list = <Loading>Searching…</Loading>;
+  } else if (results.isError && users.length === 0) {
+    list = (
+      <p role="alert" className={styles.error}>
+        {messageOf(results.error, "Could not load the users. Please try again.")}
+      </p>
+    );
+  } else if (users.length === 0) {
+    list = <p className={`v2-class---paragraph ${styles.hint}`}>No users match the search.</p>;
+  } else {
+    list = (
+      <>
+        <div className={styles.tableBox} aria-busy={results.isFetching}>
           <table className={styles.table}>
             <thead>
               <tr>
@@ -462,6 +609,75 @@ export function UsersPage({ currentUserId }: { currentUserId: string }) {
             </tbody>
           </table>
         </div>
+        {results.isFetchNextPageError && (
+          <p role="alert" className={styles.error}>
+            {messageOf(results.error, "Could not load more users. Please try again.")}
+          </p>
+        )}
+        {results.hasNextPage &&
+          (results.isFetchingNextPage ? (
+            <Loading>Loading more users…</Loading>
+          ) : (
+            <div className={styles.more}>
+              <button
+                type="button"
+                className={SECONDARY}
+                onClick={() => void results.fetchNextPage()}
+              >
+                <ButtonText>Show more</ButtonText>
+              </button>
+            </div>
+          ))}
+      </>
+    );
+  }
+
+  return (
+    <article className="v2-class---my-surveys-page">
+      <div className={PAGE}>
+        <div className={styles.header}>
+          <PageHeader title="Users" />
+          {!creating && (
+            <button
+              type="button"
+              className={PRIMARY}
+              onClick={() => {
+                setShown(null);
+                setCreating(true);
+              }}
+            >
+              <ButtonText>Create user</ButtonText>
+            </button>
+          )}
+        </div>
+        <p className={`v2-class---paragraph ${styles.intro}`}>
+          Find users to change their role or status, reset their password, see their sign-ins or
+          delete them. Instance admins manage the users and every project.
+        </p>
+
+        {creating && (
+          <CreateUserForm
+            pending={createUser.isPending}
+            onCreate={create}
+            onCancel={() => {
+              setError(null);
+              setCreating(false);
+            }}
+          />
+        )}
+        {shown && <LinkBox name={shown.name} link={shown.link} onDone={() => setShown(null)} />}
+        {error !== null && (
+          <p role="alert" className={styles.error}>
+            {error}
+          </p>
+        )}
+
+        <UserSearch
+          searching={filter !== null && results.isFetching && !results.isFetchingNextPage}
+          onSearch={search}
+          onClear={filter === null ? null : () => setFilter(null)}
+        />
+        <div className={styles.results}>{list}</div>
       </div>
     </article>
   );

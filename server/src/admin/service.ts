@@ -49,8 +49,27 @@ export interface AdminUserCreate {
   readonly instanceRole?: InstanceRole;
 }
 
+/** A page of the user list: the filters each narrow it, and an account must match every one. */
+export interface AdminUserQuery {
+  readonly limit: number;
+  readonly cursor?: string;
+  /** Text the email contains, ignoring case. */
+  readonly email?: string;
+  /** Text the display name contains, ignoring case. */
+  readonly name?: string;
+  readonly instanceRole?: InstanceRole;
+}
+
+/** Whether an account matches the list's filters (emails are stored lower-case). */
+const matches =
+  ({ email, name, instanceRole }: AdminUserQuery) =>
+  (account: LocalAccount): boolean =>
+    (email === undefined || account.user.email.includes(email.toLowerCase())) &&
+    (name === undefined || account.user.displayName.toLowerCase().includes(name.toLowerCase())) &&
+    (instanceRole === undefined || account.instanceRole === instanceRole);
+
 export interface AdminService {
-  list(user: RequestUser, query: { limit: number; cursor?: string }): Promise<AdminUserPage>;
+  list(user: RequestUser, query: AdminUserQuery): Promise<AdminUserPage>;
   create(user: RequestUser, body: AdminUserCreate): Promise<CreatedUser>;
   update(user: RequestUser, userId: string, change: AccountChange): Promise<AdminUser>;
   delete(user: RequestUser, userId: string): Promise<void>;
@@ -171,19 +190,22 @@ export function createAdminService(options: AdminServiceOptions): AdminService {
     adminUserJson(account, (await accounts.pendingPasswordLinks(nowIso())).get(account.user.id));
 
   return {
-    async list(user, { limit, cursor }) {
+    async list(user, query) {
+      const { limit, cursor } = query;
       requireInstanceAdmin(user);
       const after = cursor === undefined ? undefined : decodeUsersCursor(cursor);
       const [all, pending] = await Promise.all([
         accounts.listAccounts(),
         accounts.pendingPasswordLinks(nowIso()),
       ]);
+      // The cursor is a place in the email order, so it holds under the same filters.
+      const found = all.filter(matches(query));
       const rest = after
-        ? all.filter(
+        ? found.filter(
             ({ user: { email, id } }) =>
               email > after.email || (email === after.email && id > after.id),
           )
-        : all;
+        : found;
       const items = rest.slice(0, limit);
       const last = items.at(-1);
       return {

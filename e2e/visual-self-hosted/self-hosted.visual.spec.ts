@@ -76,6 +76,8 @@ test("users", async ({ page }) => {
   await signIn(page, INSTANCE_ADMIN);
   await page.goto("/admin/users");
   await expect(page.getByRole("heading", { level: 1, name: "Users" })).toBeVisible();
+  await page.getByLabel("Email contains").fill("example.com");
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("row")).not.toHaveCount(0);
   await expectScreen(page, "users");
 });

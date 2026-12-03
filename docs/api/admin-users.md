@@ -20,7 +20,7 @@ CSRF=$(awk '$6=="msid_csrf"{print $7}' cookies.txt)
 
 | Operation             | Request                                                        | Success                     |
 | --------------------- | -------------------------------------------------------------- | --------------------------- |
-| `listUsers`           | `GET /admin/users?limit=&cursor=`                              | `200` a page of `AdminUser` |
+| `listUsers`           | `GET /admin/users?email=&name=&instanceRole=&limit=&cursor=`   | `200` a page of `AdminUser` |
 | `createUser`          | `POST /admin/users`                                            | `201` the user and a link   |
 | `updateUser`          | `PATCH /admin/users/{userId}`                                  | `200` the `AdminUser`       |
 | `deleteUser`          | `DELETE /admin/users/{userId}`                                 | `204`                       |
@@ -28,7 +28,15 @@ CSRF=$(awk '$6=="msid_csrf"{print $7}' cookies.txt)
 | `listUserIdentities`  | `GET /admin/users/{userId}/identities`                         | `200` the linked sign-ins   |
 | `unlinkUserIdentity`  | `DELETE /admin/users/{userId}/identities/{provider}/{subject}` | `204`                       |
 
-The list is ordered by email and paged like every list ([Paging](paging.md)).
+The list is ordered by email and paged like every list ([Paging](paging.md)). Three optional
+filters narrow it, and a user is listed when they match every one given:
+
+- `email`: text the email contains, ignoring case (`?email=north.example` finds
+  `ann@north.example.com`).
+- `name`: text the display name contains, ignoring case.
+- `instanceRole`: `admin` or `user`.
+
+A `nextCursor` goes on within the same filters: send them again with it.
 
 ```json
 {
