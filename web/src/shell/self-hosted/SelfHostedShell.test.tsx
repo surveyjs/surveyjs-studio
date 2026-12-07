@@ -67,6 +67,14 @@ describe("SelfHostedShell", () => {
     expect(link.getAttribute("target")).toBe("_blank");
   });
 
+  it("links Powered by SurveyJS to the white-label options on the Studio page", () => {
+    renderShell();
+
+    expect(screen.getByRole("link", { name: POWERED_BY }).getAttribute("href")).toBe(
+      "https://surveyjs.io/studio#white-label",
+    );
+  });
+
   it("sets the tab title to the instance's name; a page's own title still wins", () => {
     document.title = "";
     render(

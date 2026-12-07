@@ -12,7 +12,8 @@ import "./self-hosted-pages.css";
  * can restyle or replace it; see docs/customizing/branding.md.
  */
 
-const SURVEYJS_URL = "https://surveyjs.io";
+/** The white-label options, the same page the Creator and Dashboard "Powered by SurveyJS" card links to. */
+const POWERED_BY_URL = "https://surveyjs.io/studio#white-label";
 
 /**
  * The accent colour as the custom properties the stylesheet reads: `--sh-accent` for lines and
@@ -59,7 +60,7 @@ export function SelfHostedFooter({
       {branding.poweredBy && (
         <a
           className="sh-footer__link sh-footer__powered-by"
-          href={SURVEYJS_URL}
+          href={POWERED_BY_URL}
           target="_blank"
           rel="noopener noreferrer"
         >
