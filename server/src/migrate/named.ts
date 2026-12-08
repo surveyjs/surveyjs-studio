@@ -10,6 +10,7 @@ import { mapProject } from "./map/projects.js";
 import type { Report } from "./map/report.js";
 import { HISTORY_KEEP } from "./map/results.js";
 import type { SourceStore } from "./marks.js";
+import { inParallel } from "./parallel.js";
 import type { KeyRec, MemberRec, PersonRec, ProjectRec } from "./records.js";
 import type { SampleSet } from "./sample.js";
 import type { LegacySource } from "./source/index.js";
@@ -62,6 +63,11 @@ export async function collectNamed(
     ) => boolean;
     /** Whether a record of the store with this change time is after the marks (`verify`). */
     after?: (store: SourceStore, at: Date | string | null) => boolean;
+    /**
+     * How many surveys' histories are listed at once. Each listing is a request to the old
+     * storage, mostly spent waiting on the network, so one at a time takes hours on all surveys.
+     */
+    concurrency: number;
   },
 ): Promise<Named> {
   const { sample, report } = options;
@@ -123,9 +129,10 @@ export async function collectNamed(
       if (memberIds.has(userId)) name(userId, "organizationUsers", row.timestamp);
     }
   }
-  for await (const row of source.surveys()) {
+  // Naming adds to sets, so the order the listings finish in does not matter.
+  await inParallel(source.surveys(), options.concurrency, async (row) => {
     const surveyId = row.id.toLowerCase();
-    if (!wanted(surveyId)) continue;
+    if (!wanted(surveyId)) return;
     surveysSeen.add(surveyId);
     const owner = row.userid?.toLowerCase() ?? "";
     if (legacyUsers.has(owner)) name(owner, "surveys", row.timestamp);
@@ -137,7 +144,7 @@ export async function collectNamed(
         if (entry.userId !== null) name(entry.userId.toLowerCase(), "blobs", entry.at);
       }
     }
-  }
+  });
   for await (const view of source.views()) {
     if (surveysSeen.has(view.surveyId.toLowerCase())) {
       name(view.userId.toLowerCase(), "blobs", view.lastModified);

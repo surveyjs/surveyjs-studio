@@ -65,7 +65,8 @@ import {
   sameNames,
   storedJson,
 } from "./compare.js";
-import { CHECKPOINT, eventRec, inParallel, PERMISSIONS, type SurveyCheckpoint } from "./copy.js";
+import { CHECKPOINT, eventRec, PERMISSIONS, type SurveyCheckpoint } from "./copy.js";
+import { inParallel } from "./parallel.js";
 import { CONCURRENCY, DELETE_ALL_EVENT, RECONCILE, type ReconcileState } from "./delta.js";
 import { fileLinks } from "./map/files.js";
 import { mapPeople } from "./map/people.js";
@@ -347,6 +348,7 @@ export async function runVerify(
     runStart,
     readsHistory: since === null ? () => true : (surveyId, row) => changedSinceFull(surveyId, row),
     after,
+    concurrency,
   });
   const historyAuthors = since === null ? [] : await target.historyAuthors();
   const mapped =

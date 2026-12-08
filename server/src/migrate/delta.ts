@@ -30,12 +30,12 @@ import {
   createSurveyCopier,
   dumper,
   eventRec,
-  inParallel,
   type SurveyCheckpoint,
   type SurveyTexts,
   type WrittenDocuments,
 } from "./copy.js";
 import type { DumpWriter } from "./dump.js";
+import { inParallel } from "./parallel.js";
 import { createReport, phaseTimer, type Report } from "./map/report.js";
 import { mapSurvey } from "./map/surveys.js";
 import { mapView } from "./map/views.js";
@@ -180,6 +180,7 @@ export async function runDelta(
     runStart: run?.startedAt ?? marks.takenAt,
     readsHistory: (surveyId, row) =>
       changed({ id: surveyId, publishid: row.publishid }) || !targetSurveys.has(surveyId),
+    concurrency: options.concurrency ?? CONCURRENCY,
   });
   const targetUsers = new Set(await target.idsOf("users"));
   const people = named.people.filter((p) => changedUsers.has(p.id) || !targetUsers.has(p.id));

@@ -3,7 +3,6 @@ import { BlobServiceClient } from "@azure/storage-blob";
 import sql from "mssql";
 import type { LegacyConfig } from "../config.js";
 import { LegacyStoreError } from "../providers/azure-legacy/errors.js";
-import { isLocalStorageString } from "./endpoint-guard.js";
 import { historyEntryFromBlob } from "../providers/azure-legacy/mapping.js";
 import {
   measureContainer,
@@ -15,6 +14,7 @@ import {
   type StorageAccountName,
   type TableMeasurement,
 } from "./stats.js";
+import { legacyStorageOptions, legacyTableOptions } from "./storage-options.js";
 
 /**
  * Reads the counts and sizes of stats.ts from the legacy stores. Read-only: SELECT COUNT and
@@ -84,10 +84,14 @@ function account(name: StorageAccountName, variable: string, connectionString: s
     return {
       name,
       connectionString,
-      blobs: BlobServiceClient.fromConnectionString(connectionString),
-      tables: TableServiceClient.fromConnectionString(connectionString, {
-        allowInsecureConnection: isLocalStorageString(connectionString),
-      }),
+      blobs: BlobServiceClient.fromConnectionString(
+        connectionString,
+        legacyStorageOptions(connectionString),
+      ),
+      tables: TableServiceClient.fromConnectionString(
+        connectionString,
+        legacyTableOptions(connectionString),
+      ),
     };
   } catch {
     throw new Error(`${variable} is not a valid Azure Storage connection string`);
@@ -125,9 +129,11 @@ async function measureTables(
   }
   const measured: TableMeasurement[] = [];
   for (const name of names) {
-    const client = TableClient.fromConnectionString(target.connectionString, name, {
-      allowInsecureConnection: isLocalStorageString(target.connectionString),
-    });
+    const client = TableClient.fromConnectionString(
+      target.connectionString,
+      name,
+      legacyTableOptions(target.connectionString),
+    );
     const select = options.resultBytes ? ["RowKey", "result"] : ["RowKey"];
     let rows = 0;
     let chars = 0;

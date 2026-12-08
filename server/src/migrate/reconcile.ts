@@ -27,12 +27,12 @@ import {
   BATCH,
   CHECKPOINT,
   createSurveyCopier,
-  inParallel,
   PERMISSIONS,
   type SurveyCheckpoint,
   type SurveyTexts,
 } from "./copy.js";
 import { CONCURRENCY, DELETE_ALL_EVENT, RECONCILE, storedMarks } from "./delta.js";
+import { inParallel } from "./parallel.js";
 import type { ReconcileState } from "./delta.js";
 import { mapPeople } from "./map/people.js";
 import { createReport, phaseTimer, type Report } from "./map/report.js";
@@ -107,6 +107,7 @@ export async function runReconcile(
     report: quiet,
     runStart,
     readsHistory: () => false,
+    concurrency: options.concurrency ?? CONCURRENCY,
   });
   const targetUsers = new Set(await target.idsOf("users"));
   const ctx = {
