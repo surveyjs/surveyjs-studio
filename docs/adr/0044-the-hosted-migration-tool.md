@@ -219,6 +219,22 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
 
+## Changed 2026-12-08
+
+The test migration's full `verify` failed four times with "Legacy store … failed" and no code, after hours of work:
+the connection to the old storage dropped for longer than the storage clients retried (seconds), and they do not
+retry a failed DNS lookup at all. The same run spent 1 h 48 min naming the authors of 29,695 sampled surveys'
+history, one listing at a time.
+
+- **Patient reads:** the tool's clients of the old storage (tables, blobs, file shares) retry a dropped connection, a
+  timeout or a 5xx for about 5 minutes, waits doubling from 2 seconds to a minute, and retry a temporary DNS failure
+  (`EAI_AGAIN`) as long. The app's own clients keep the defaults: a web request must not wait minutes.
+- **Error codes:** a store error names the driver's code also when it holds underscores (`EAI_AGAIN`,
+  `REQUEST_SEND_ERROR`), still never a message or a host.
+- **History listings in parallel:** naming the people lists the surveys' histories `concurrency` at a time (16 by
+  default), as the other phases read surveys. The listings wait on the network, not on the CPU, so this holds on a
+  one-core server too.
+
 ## Changed 2026-12-03
 
 The test migration's full `verify` reported two kinds of differences that were not:
