@@ -3,6 +3,7 @@ import type { LegacyConfig } from "../../config.js";
 import { isLegacyFileName } from "../../domain/legacy-file.js";
 import { isLocalStorageString } from "../../legacy/endpoint-guard.js";
 import { LegacyStoreError, statusOf } from "./errors.js";
+import { legacyStorageOptions } from "../../legacy/storage-options.js";
 
 /**
  * The legacy file shares (layout section 9.5), read only: `surveyfiles` of the surveys account
@@ -83,12 +84,16 @@ interface WarningLogger {
 export function createLegacyShareReader(
   legacy: Pick<LegacyConfig, "surveysStorageConnectionString" | "resultsStorageConnectionString">,
   logger: WarningLogger,
+  /** Retry for minutes (`legacyStorageOptions`): the migration tool's long runs only. */
+  patient = false,
 ): LegacyShareReader | null {
   const rootOf = (variable: string, share: LegacyShare, connectionString: string) => {
     if (isLocalStorageString(connectionString)) return undefined;
     try {
-      return ShareServiceClient.fromConnectionString(connectionString).getShareClient(share)
-        .rootDirectoryClient;
+      return ShareServiceClient.fromConnectionString(
+        connectionString,
+        legacyStorageOptions(connectionString, patient),
+      ).getShareClient(share).rootDirectoryClient;
     } catch {
       logger.warn(
         { setting: variable, share },

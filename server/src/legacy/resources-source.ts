@@ -5,6 +5,7 @@ import sql from "mssql";
 import type { LegacyConfig } from "../config.js";
 import { LegacyStoreError } from "../providers/azure-legacy/errors.js";
 import { isLocalStorageString } from "./endpoint-guard.js";
+import { legacyStorageOptions, legacyTableOptions } from "./storage-options.js";
 
 /**
  * Lists the resources of the legacy stores for the SurveyJS team's list of what to remove after
@@ -94,10 +95,14 @@ async function listAccount(
   let tables: TableServiceClient;
   let blobs: BlobServiceClient;
   try {
-    tables = TableServiceClient.fromConnectionString(connectionString, {
-      allowInsecureConnection: local,
-    });
-    blobs = BlobServiceClient.fromConnectionString(connectionString);
+    tables = TableServiceClient.fromConnectionString(
+      connectionString,
+      legacyTableOptions(connectionString),
+    );
+    blobs = BlobServiceClient.fromConnectionString(
+      connectionString,
+      legacyStorageOptions(connectionString),
+    );
   } catch (error) {
     throw new LegacyStoreError("open a storage account", error);
   }

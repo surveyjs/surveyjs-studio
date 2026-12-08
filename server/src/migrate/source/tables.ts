@@ -1,8 +1,8 @@
 import { odata, TableClient, TableServiceClient, type TableEntityResult } from "@azure/data-tables";
-import { isLocalStorageString } from "../../legacy/endpoint-guard.js";
 import { LegacyStoreError, statusOf } from "../../providers/azure-legacy/errors.js";
 import type { LegacyResultEntity } from "../../providers/azure-legacy/rows.js";
 import { API_TOKENS_TABLE } from "../../providers/azure-legacy/writes.js";
+import { legacyTableOptions } from "../../legacy/storage-options.js";
 
 /**
  * A result row as the app's reader takes it (providers/azure-legacy/results.ts): the id is the row
@@ -108,9 +108,11 @@ const stringOf = (value: unknown): string | undefined => {
 
 export function tableClient(connectionString: string, name: string): TableClient {
   try {
-    return TableClient.fromConnectionString(connectionString, name, {
-      allowInsecureConnection: isLocalStorageString(connectionString),
-    });
+    return TableClient.fromConnectionString(
+      connectionString,
+      name,
+      legacyTableOptions(connectionString),
+    );
   } catch {
     throw new Error("A legacy storage connection string is not a valid Azure Storage one");
   }
@@ -179,7 +181,7 @@ export function openTableSource(config: {
       try {
         const service = TableServiceClient.fromConnectionString(
           config.resultsStorageConnectionString,
-          { allowInsecureConnection: isLocalStorageString(config.resultsStorageConnectionString) },
+          legacyTableOptions(config.resultsStorageConnectionString),
         );
         for await (const table of service.listTables()) {
           if (table.name) names.add(table.name.toLowerCase());

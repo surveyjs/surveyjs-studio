@@ -8,6 +8,7 @@ import {
 } from "../../providers/azure-legacy/mapping.js";
 import { historyOrder } from "../../providers/ordering.js";
 import { dateHeader } from "./tables.js";
+import { legacyStorageOptions } from "../../legacy/storage-options.js";
 
 /** The legacy blob containers of the surveys account, read only. */
 export interface BlobSource {
@@ -97,7 +98,10 @@ export const CONTAINERS_EVERY_SOURCE_HOLDS: readonly string[] = [
 export function openBlobSource(connectionString: string): BlobSource {
   let service: BlobServiceClient;
   try {
-    service = BlobServiceClient.fromConnectionString(connectionString);
+    service = BlobServiceClient.fromConnectionString(
+      connectionString,
+      legacyStorageOptions(connectionString),
+    );
   } catch {
     throw new Error(
       "LEGACY_SURVEYS_STORAGE_CONNECTION_STRING is not a valid Azure Storage connection string",

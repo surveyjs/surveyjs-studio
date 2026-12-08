@@ -816,6 +816,7 @@ async function runCommand(
       });
     } else {
       const sourceProviders = createAzureLegacyProviders(legacy!, {
+        patientReads: true,
         ...(deps.shares !== undefined && { legacyShares: deps.shares }),
       });
       const targetProviders = createSqlProviders(opened!.database, {

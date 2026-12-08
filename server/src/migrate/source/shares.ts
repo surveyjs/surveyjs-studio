@@ -7,6 +7,7 @@ import {
   type LegacyShare,
   type LegacyShareReader,
 } from "../../providers/azure-legacy/legacy-shares.js";
+import { legacyStorageOptions } from "../../legacy/storage-options.js";
 
 /** A share reader that can also name a share's files (the stub of the tests can). */
 export type ListingShareReader = LegacyShareReader & {
@@ -31,9 +32,11 @@ export function openShareSource(
 ): ShareSource {
   const reader: LegacyShareReader | null =
     shares === undefined
-      ? createLegacyShareReader(legacy, {
-          warn: (details, message) => warn(`${message} ${JSON.stringify(details)}`),
-        })
+      ? createLegacyShareReader(
+          legacy,
+          { warn: (details, message) => warn(`${message} ${JSON.stringify(details)}`) },
+          true,
+        )
       : shares;
 
   const connectionStringOf = (share: LegacyShare) =>
@@ -54,10 +57,10 @@ export function openShareSource(
       const connectionString = connectionStringOf(share);
       if (isLocalStorageString(connectionString)) return;
       try {
-        const root =
-          ShareServiceClient.fromConnectionString(connectionString).getShareClient(
-            share,
-          ).rootDirectoryClient;
+        const root = ShareServiceClient.fromConnectionString(
+          connectionString,
+          legacyStorageOptions(connectionString),
+        ).getShareClient(share).rootDirectoryClient;
         for await (const item of root.listFilesAndDirectories()) {
           if (item.kind === "file") yield item.name;
         }

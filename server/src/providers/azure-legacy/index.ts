@@ -17,7 +17,6 @@ import type {
   Versioned,
 } from "../../domain/types.js";
 import { contentVersion } from "../../domain/content-version.js";
-import { isLocalStorageString } from "../../legacy/endpoint-guard.js";
 import { demoAccountNotices, type AccountNotices } from "../../notices/account-notices.js";
 import { licenceNotices } from "../../notices/licence-rule.js";
 import {
@@ -81,6 +80,7 @@ import {
   writeThemeSave,
   type LegacyWriteTargets,
 } from "./writes.js";
+import { legacyStorageOptions, legacyTableOptions } from "../../legacy/storage-options.js";
 
 /**
  * Provider over the legacy surveyjs.io stores (layout: docs/architecture/legacy-data-layout.md).
@@ -128,6 +128,11 @@ export interface AzureLegacyOptions {
    * local emulator (no file service). Tests only (a stub on Azurite).
    */
   readonly legacyShares?: LegacyShareReader | null;
+  /**
+   * Retry the old storage's failed requests for minutes, not seconds (`legacyTableOptions`): for
+   * the migration tool's long runs. Default false: the app answers web requests with it.
+   */
+  readonly patientReads?: boolean;
 }
 
 /** The editor files' container (Step 7, R2), invisible to legacy code. */
@@ -235,11 +240,13 @@ function sqlPool(connectionString: string): sql.ConnectionPool {
 }
 
 /** Table `surveys` of the surveys account, the survey event log (layout section 3.5). */
-function surveyEventsTable(connectionString: string): TableClient {
+function surveyEventsTable(connectionString: string, patient: boolean): TableClient {
   try {
-    return TableClient.fromConnectionString(connectionString, "surveys", {
-      allowInsecureConnection: isLocalStorageString(connectionString),
-    });
+    return TableClient.fromConnectionString(
+      connectionString,
+      "surveys",
+      legacyTableOptions(connectionString, patient),
+    );
   } catch {
     throw new Error(
       "LEGACY_SURVEYS_STORAGE_CONNECTION_STRING is not a valid Azure Storage connection string",
@@ -248,11 +255,13 @@ function surveyEventsTable(connectionString: string): TableClient {
 }
 
 /** Table `mysurveysapitokens` of the surveys account, ours: API tokens and revoked site keys. */
-function apiTokensTable(connectionString: string): TableClient {
+function apiTokensTable(connectionString: string, patient: boolean): TableClient {
   try {
-    return TableClient.fromConnectionString(connectionString, API_TOKENS_TABLE, {
-      allowInsecureConnection: isLocalStorageString(connectionString),
-    });
+    return TableClient.fromConnectionString(
+      connectionString,
+      API_TOKENS_TABLE,
+      legacyTableOptions(connectionString, patient),
+    );
   } catch {
     throw new Error(
       "LEGACY_SURVEYS_STORAGE_CONNECTION_STRING is not a valid Azure Storage connection string",
@@ -261,11 +270,13 @@ function apiTokensTable(connectionString: string): TableClient {
 }
 
 /** One table of the results account; a throw is wrapped, the SDK message may quote the string. */
-function resultTableClient(connectionString: string, name: string): TableClient {
+function resultTableClient(connectionString: string, name: string, patient: boolean): TableClient {
   try {
-    return TableClient.fromConnectionString(connectionString, name, {
-      allowInsecureConnection: isLocalStorageString(connectionString),
-    });
+    return TableClient.fromConnectionString(
+      connectionString,
+      name,
+      legacyTableOptions(connectionString, patient),
+    );
   } catch {
     throw new Error(
       "LEGACY_RESULTS_STORAGE_CONNECTION_STRING is not a valid Azure Storage connection string",
@@ -276,14 +287,19 @@ function resultTableClient(connectionString: string, name: string): TableClient 
 function storageClients(
   variable: string,
   connectionString: string,
+  patient: boolean,
 ): { blobs: BlobServiceClient; tables: TableServiceClient } {
   try {
     return {
-      blobs: BlobServiceClient.fromConnectionString(connectionString),
-      tables: TableServiceClient.fromConnectionString(connectionString, {
-        // Plain http is allowed for a local emulator only.
-        allowInsecureConnection: isLocalStorageString(connectionString),
-      }),
+      blobs: BlobServiceClient.fromConnectionString(
+        connectionString,
+        legacyStorageOptions(connectionString, patient),
+      ),
+      // Plain http is allowed for a local emulator only.
+      tables: TableServiceClient.fromConnectionString(
+        connectionString,
+        legacyTableOptions(connectionString, patient),
+      ),
     };
   } catch {
     throw new Error(`${variable} is not a valid Azure Storage connection string`);
@@ -312,15 +328,18 @@ export function createAzureLegacyProviders(
     return mapped;
   }
   const pool = sqlPool(legacy.sqlConnectionString);
+  const patient = options.patientReads ?? false;
   const surveysAccount = storageClients(
     "LEGACY_SURVEYS_STORAGE_CONNECTION_STRING",
     legacy.surveysStorageConnectionString,
+    patient,
   );
   const resultsAccount = storageClients(
     "LEGACY_RESULTS_STORAGE_CONNECTION_STRING",
     legacy.resultsStorageConnectionString,
+    patient,
   );
-  const surveyEvents = surveyEventsTable(legacy.surveysStorageConnectionString);
+  const surveyEvents = surveyEventsTable(legacy.surveysStorageConnectionString, patient);
 
   // The pool connects on first use, so the server starts (and /readyz answers 503) while the
   // database is down, and recovers when it comes back.
@@ -608,7 +627,7 @@ export function createAzureLegacyProviders(
     blobs: surveysAccount.blobs,
     events: surveyEvents,
     resultTables: resultsAccount.tables,
-    resultTable: (name) => resultTableClient(legacy.resultsStorageConnectionString, name),
+    resultTable: (name) => resultTableClient(legacy.resultsStorageConnectionString, name, patient),
     logger,
   };
 
@@ -775,7 +794,7 @@ export function createAzureLegacyProviders(
   }
 
   const credentials = createAzureCredentialStore({
-    table: apiTokensTable(legacy.surveysStorageConnectionString),
+    table: apiTokensTable(legacy.surveysStorageConnectionString, patient),
     select,
   });
 
@@ -867,7 +886,7 @@ export function createAzureLegacyProviders(
       container: options.filesContainer ?? FILES_CONTAINER,
       shares:
         options.legacyShares === undefined
-          ? createLegacyShareReader(legacy, logger)
+          ? createLegacyShareReader(legacy, logger, patient)
           : options.legacyShares,
     }),
 
