@@ -116,6 +116,42 @@ describe("legacy:replay", () => {
     expect((await run([...required(out), "--limit", "1"])).requests).toHaveLength(3);
   });
 
+  describe("--only", () => {
+    const listed = async (name: string, text: string) => {
+      const path = join(dir, name);
+      await writeFile(path, text);
+      return path;
+    };
+
+    it("replays only the requests whose ids and keys the list holds, and counts the rest", async () => {
+      // The survey is listed, the key is not: the keyed read is left out, the public one is sent.
+      const only = await listed("only.txt", `# the sample\n${SURVEY}\n`);
+      const out = join(dir, "only.html");
+      const result = await run([...required(out), "--only", only]);
+      expect(result.code).toBe(0);
+      expect(result.requests).toHaveLength(3);
+      expect(result.requests.every((url) => url.includes("getSurvey?"))).toBe(true);
+      expect(result.out).toMatch(/not selected 0; outside the sample 1/);
+      expect(await readFile(out, "utf8")).toMatch(/outside the sample 1/);
+    });
+
+    it("is a usage error when the list cannot be read or holds anything else (exit 2)", async () => {
+      const out = join(dir, "only-bad.html");
+      const missing = await run([...required(out), "--only", join(dir, "none.txt")]);
+      expect(missing.code).toBe(2);
+      expect(missing.err).toMatch(/^--only cannot be read/);
+      const bad = await run([
+        ...required(out),
+        "--only",
+        await listed("bad.txt", `${SURVEY}\naccessKey=${KEY}\n`),
+      ]);
+      expect(bad.code).toBe(2);
+      expect(bad.err).toMatch(/^--only: line 2 is neither an id/);
+      expect(bad.err).not.toContain(KEY);
+      expect([...missing.requests, ...bad.requests]).toEqual([]);
+    });
+  });
+
   it.each([[["--help"]], [["-h"]], [["--", "--help"]]])(
     "shows its usage on %j, sending nothing (exit 0)",
     async (args) => {

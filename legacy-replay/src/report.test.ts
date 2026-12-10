@@ -95,6 +95,32 @@ describe("formatSummary", () => {
     expect(text).not.toContain("/private/");
     expect(text).not.toContain(PREFIX);
   });
+
+  it("counts the documented differences set aside, by kind", () => {
+    const explained: CaseResult[] = [
+      { ...RESULTS[3]!, outcome: "same", explained: ["IsPublished null→boolean"] },
+      {
+        ...RESULTS[3]!,
+        outcome: "same",
+        explained: ["IsPublished null→boolean", "Data compared without order"],
+      },
+    ];
+    const summary = summarize(explained, SKIPPED, 0);
+    expect(summary.explained).toEqual({
+      "Data compared without order": 1,
+      "IsPublished null→boolean": 2,
+    });
+    const text = formatSummary(summary);
+    expect(text).toMatch(/^explained: Data compared without order 1$/m);
+    expect(text).toMatch(/^explained: IsPublished null→boolean 2$/m);
+    expect(formatSummary(summarize(RESULTS, SKIPPED, 0))).not.toMatch(/explained/);
+  });
+
+  it("counts the requests outside the sample only when the run had a list (--only)", () => {
+    expect(formatSummary(summarize(RESULTS, SKIPPED, 4))).not.toMatch(/outside the sample/);
+    const text = formatSummary(summarize(RESULTS, SKIPPED, 4, 7));
+    expect(text).toMatch(/not selected 4; outside the sample 7$/m);
+  });
 });
 
 describe("renderReport", () => {

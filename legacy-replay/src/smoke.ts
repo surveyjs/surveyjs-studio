@@ -521,6 +521,8 @@ export function formatSmoke(
 export function formatOldOnly(old: SmokeTranscript): string {
   return [
     `stopped old: ${old.stopped ?? "create did not succeed"}`,
+    // Why a request failed (the key masked), as the comparison's table shows it.
+    ...old.steps.flatMap((step) => (step.error === undefined ? [] : [`  old: ${step.error}`])),
     "bridge: not run (the old service's create did not succeed)",
     cleanupLine("old", old),
     "verdict: fail (the old service's create did not succeed)",

@@ -547,6 +547,15 @@ describe("legacy:replay smoke", () => {
     );
   });
 
+  it("says why the old service's create failed when its request failed", async () => {
+    const result = await run(ARGS, {
+      old: { override: (action) => (action === "create" ? new Error("fetch failed") : undefined) },
+    });
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/^stopped old: create: the request failed\n {2}old: .*fetch failed/);
+    expect(result.out + result.err).not.toMatch(new RegExp(KEY, "i"));
+  });
+
   it("never prints an argument back, where a key may have been pasted", async () => {
     for (const args of [
       ["smoke", KEY, "--old", OLD, "--bridge", BRIDGE],

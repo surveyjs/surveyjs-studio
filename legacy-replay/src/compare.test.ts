@@ -35,10 +35,91 @@ describe("compareAnswers", () => {
     expect(compareAnswers(json('{"a":1}'), json('{"a":1}'), "getSurvey")).toEqual([]);
   });
 
-  it("finds a property order swap: one difference at body.json", () => {
-    expect(compareAnswers(json('{"a":1,"b":2}'), json('{"b":2,"a":1}'), "getSurvey")).toEqual([
-      { at: "body.json", expected: ["a", "b"], actual: ["b", "a"] },
+  it("ignores the order of properties, as the compatibility rule does (legacy-compat.md)", () => {
+    expect(
+      compareAnswers(json('{"a":1,"b":{"c":1,"d":2}}'), json('{"b":{"d":2,"c":1},"a":1}'), "x"),
+    ).toEqual([]);
+  });
+
+  it("still finds the order of array items", () => {
+    expect(compareAnswers(json('{"a":[1,2]}'), json('{"a":[2,1]}'), "x")).toEqual([
+      { at: "body.json.a[0]", expected: 1, actual: 2 },
+      { at: "body.json.a[1]", expected: 2, actual: 1 },
     ]);
+  });
+
+  it("compares JSON held in a string by its value: getSurveyInfo's Json, written again", () => {
+    const info = (definition: string) => json(JSON.stringify({ Id: "s", Json: definition }));
+    expect(
+      compareAnswers(
+        info('{\n "title": "T",\n "pages": [ { "name": "p" } ]\n}'),
+        info('{"pages":[{"name":"p"}],"title":"T"}'),
+        "getSurveyInfo",
+      ),
+    ).toEqual([]);
+    expect(compareAnswers(info('{"title":"T"}'), info('{"title":"U"}'), "getSurveyInfo")).toEqual([
+      { at: "body.json.Json(json).title", expected: "T", actual: "U" },
+    ]);
+    // A string that is no JSON object or array stays a string.
+    expect(compareAnswers(json('{"a":"1"}'), json('{"a":"1.0"}'), "x")).toEqual([
+      { at: "body.json.a", expected: "1", actual: "1.0" },
+    ]);
+  });
+
+  it("compares HTML-encoded JSON in a string by its value, as getSurveyInfo sends Json", () => {
+    const info = (definition: string) => json(JSON.stringify({ Json: definition }));
+    expect(
+      compareAnswers(
+        info("{\n &quot;title&quot;: &quot;&lt;b&gt;T&lt;/b&gt;&quot;,\n &quot;a&quot;: 1\n}"),
+        info("{&quot;a&quot;:1,&quot;title&quot;:&quot;&lt;b&gt;T&lt;/b&gt;&quot;}"),
+        "getSurveyInfo",
+      ),
+    ).toEqual([]);
+    expect(
+      compareAnswers(info("{&quot;a&quot;:1}"), info("{&quot;a&quot;:2}"), "getSurveyInfo"),
+    ).toEqual([{ at: "body.json.Json(json).a", expected: 1, actual: 2 }]);
+  });
+
+  it("reads an old body of the old lenient syntax as the old reader did", () => {
+    const text = (body: string) => ({
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+      body: Buffer.from(body),
+    });
+    expect(
+      compareAnswers(
+        text('{\n title: "T",\n pages: [ { name: "p" } ]\n}'),
+        json('{"pages":[{"name":"p"}],"title":"T"}'),
+        "getSurvey",
+      ),
+    ).toEqual([
+      {
+        at: "headers.content-type",
+        expected: "text/plain; charset=utf-8",
+        actual: "application/json; charset=utf-8",
+      },
+    ]);
+    expect(compareAnswers(json('{ title: "T" }'), json('{"title":"U"}'), "getSurvey")).toEqual([
+      { at: "body.json.title", expected: "T", actual: "U" },
+    ]);
+  });
+
+  it("compares a JSON file's bytes (an export) by their JSON values", () => {
+    const file = (body: string) => ({
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+      body: Buffer.from(body),
+    });
+    expect(
+      compareAnswers(
+        file('{"ResultCount":1,"Data":[{"a":1,"b":2}]}'),
+        file('{"Data":[{"b":2,"a":1}],"ResultCount":1}'),
+        "exportSurveyResults",
+      ),
+    ).toEqual([]);
+    expect(
+      compareAnswers(file('{"ResultCount":2}'), file('{"ResultCount":1}'), "exportSurveyResults"),
+    ).toEqual([{ at: "body.json.ResultCount", expected: 2, actual: 1 }]);
   });
 
   it("ignores whitespace between JSON tokens", () => {
