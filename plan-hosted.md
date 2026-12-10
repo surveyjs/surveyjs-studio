@@ -692,7 +692,7 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
 
   Then `wipe`: test writes never reach the final data.
 
-- **The load test** (`load-tests/`, k6 scripts, run from an operator's machine and never in CI against a real server): the scheduled job's `getSurvey` rate through the bridge, bursts of `post`, and Studio's survey list, results pages and export on the largest sampled survey, with the thresholds of Step 8's scale ADR. The results stay private; the PR states pass or fail.
+- **The load test** (`load-tests/`, k6 scripts, run from an operator's machine and never in CI against a real server; [how to run it](docs/operations/load-test.md)): the scheduled job's `getSurvey` rate through the bridge, bursts of `post`, and Studio's survey list, results pages and export on the largest sampled survey, with the thresholds of Step 8's scale ADR. The results stay private; the PR states pass or fail.
 - **Fixes** found in the test migration, in this step's PR or follow-up PRs before the cutover. A fix that changes what is copied repeats the test migration.
 - **The full pre-copy and the daily `delta`,** after the resize and while the old side runs: each `delta`'s time is recorded, and the last ones give the window estimate.
 - **`docs/operations/hosted-cutover-runbook.md`:**

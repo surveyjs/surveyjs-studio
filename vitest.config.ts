@@ -46,6 +46,7 @@ export default defineConfig({
       { test: { name: "column-layout", include: ["column-layout/src/**/*.test.ts"] } },
       { test: { name: "legacy-json", include: ["legacy-json/src/**/*.test.ts"] } },
       { test: { name: "legacy-replay", include: ["legacy-replay/src/**/*.test.ts"] } },
+      { test: { name: "load-tests", include: ["load-tests/**/*.test.ts"] } },
       "web",
       {
         test: {
