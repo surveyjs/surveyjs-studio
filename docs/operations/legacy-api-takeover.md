@@ -93,9 +93,19 @@ private location; a PR or a ticket quotes only the console's counts and verdict.
   `different`, `changed` (the old service's two answers differ: the data moved between the calls, so nothing is
   compared), `rate-limited` (the bridge answered `429` twice) or `error` (a request failed). The verdict fails on any
   `different` or `error`. An action whose cases are mostly `changed` is flagged.
-- **What is compared:** the status, the content type, the headers callers read and the body (JSON exactly, property
-  order included; text exactly). Not compared: `Date`, `Server`, the platform's headers, whitespace between JSON tokens,
-  and `traceId` values in problem bodies.
+- **What is compared:** the status, the content type, the headers callers read and the body: JSON by its names and
+  values, arrays in order (a JSON file such as an export too, and JSON held in a string, such as `getSurveyInfo`'s
+  `Json`, by its value), text exactly. The old service's body is read as its own reader read stored text, so a
+  definition it stored in its lenient syntax compares with the bridge's strict JSON. Not compared: the order of JSON
+  properties and the whitespace between tokens (the bridge does not reproduce them, [Legacy API
+  compatibility](../api/legacy-compat.md)), `Date`, `Server`, the platform's headers, and `traceId` values in problem
+  bodies.
+- **Explained differences.** A case whose differences are all documented in [Legacy API
+  compatibility](../api/legacy-compat.md) counts as `same`, and the console and the report name each one set aside
+  (`explained: …`): `getSurveyInfo`'s `IsPublished` that the old API left `null`, its empty `400` for the old empty
+  `500`, and the JSON export's rows in another order (matched by their content) and with times to the millisecond.
+  Against a test migration's copy, an export the old service holds more responses of is explained as `responses newer than the copy` when the
+  bridge's rows are all among the old ones.
 - **Pacing.** Every request reaches Studio from the operator's one address, so the replay stays under Studio's
   per-address limits: `--public-limit` (default 60 a minute), `--summary-limit` (10) and `--file-limit` (600). A
   sample of a few thousand requests takes hours.
@@ -104,7 +114,31 @@ private location; a PR or a ticket quotes only the console's counts and verdict.
 - **`--old` and `--bridge` are bare origins** (no path, query or fragment), and **`--out` must be outside the
   repository**, in a folder that exists; otherwise the command stops before sending anything (exit `2`). Exit `1` is a
   failing verdict.
-- **Selection:** `--actions a,b`, `--since <ISO time>`, `--limit <n>`.
+- **Selection:** `--actions a,b`, `--since <ISO time>`, `--limit <n>`, and `--only <list>` (below).
+
+#### Against a test migration's sample (`--only`)
+
+A test migration copies a sample of the accounts (ADR 0042), so the bridge on the test host answers "not found" for
+every survey and key outside it. `--only <list>` sends only the requests the target can answer: those with one of
+their ids (GUIDs, in the path or the query) in the list, or with none, and whose access keys all hash to a key in
+the list. The others are counted as `outside the sample` and never sent. A request is judged by any one of its ids,
+as some reads also carry ids the list does not hold (a respondent's `clientId`, a history entry, a file's path).
+
+The list is the target's own, one value per line: run this on the target's database right after a `delta`, and keep
+the file in the private location with the sample (it holds no keys, only their hashes):
+
+```sql
+select id::text from surveys
+union all select post_id::text from surveys
+union all select result_id::text from surveys
+union all select id::text from users
+union all select id::text from projects
+union all select key_hash from legacy_access_keys;
+```
+
+Replay soon after that `delta`: a survey that changed in the old service since then answers differently on the
+bridge until the next `delta`. Check each `different` case against what changed since (the next `verify` lists it
+as pending) before treating it as a bridge difference.
 
 ### `smoke`: the writes
 

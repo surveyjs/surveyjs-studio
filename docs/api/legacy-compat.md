@@ -440,6 +440,9 @@ incidental bytes listed at the top, and not otherwise.
   `@` is written as it is, as the old export did, so open the file as data and not as a formula sheet.
 - **The JSON export** hides the private questions (with their comment keys) and keeps `ClientId` and `IPAddress`. The old
   one filtered columns only when a saved column layout existed.
+- **Times are kept to the millisecond.** A response's `HappendAt` and the other times read with three digits of a second
+  (`…T07:58:38.037Z`); the old API sent the seven digits its store kept (`…T07:58:38.0376272Z`). A migrated time is the
+  millisecond the old one falls in.
 
 **Results layouts**
 

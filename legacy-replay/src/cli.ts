@@ -11,11 +11,12 @@ import { classify, type SkipReason } from "./classify.js";
 import { createPacer, realClock, type Clock } from "./pace.js";
 import { formatSummary, renderReport, summarize, writeReport } from "./report.js";
 import { replay, type CaseResult } from "./run.js";
+import { inSample, OnlyListError, readOnlyList, type OnlyList } from "./only.js";
 import { readSample, SampleError, type SampleRow } from "./sample.js";
 import { compareSmoke, formatOldOnly, formatSmoke, runSmoke } from "./smoke.js";
 
 export const USAGE = `Usage: pnpm legacy:replay --sample <csv> --old <url> --bridge <url> --out <file.html>
-         [--actions a,b] [--since ISO] [--limit n]
+         [--only <list>] [--actions a,b] [--since ISO] [--limit n]
          [--public-limit 60] [--file-limit 600] [--summary-limit 10]
 
 Sends each sampled GET whose action the bridge's mapping table marks as a read to the old service,
@@ -29,6 +30,11 @@ Options:
   --old <url>           The old service's origin
   --bridge <url>        The bridge's origin
   --out <file.html>     The report; must be outside this repository, in a folder that exists
+  --only <list>         Replay only requests the target can answer: one of their ids (GUIDs) in
+                        the list, or none, and every access key's hash in it. The list: ids and key
+                        hashes (SHA-256 hex of the lower-cased key), one per line, made on the
+                        target (a test migration's sample). The rest are counted as outside the
+                        sample and never sent
   --actions a,b         Replay only these actions
   --since <ISO time>    Replay only requests made at or after this time
   --limit <n>           Replay at most n requests
@@ -100,6 +106,7 @@ interface Options {
   oldUrl: string;
   bridgeUrl: string;
   out: string;
+  only: string | null;
   actions: ReadonlySet<string> | null;
   since: number | null;
   limit: number;
@@ -148,6 +155,7 @@ function parseOptions(argv: readonly string[]): Options {
           "old",
           "bridge",
           "out",
+          "only",
           "actions",
           "since",
           "limit",
@@ -181,6 +189,7 @@ function parseOptions(argv: readonly string[]): Options {
     oldUrl: origin("old", values.old!),
     bridgeUrl: origin("bridge", values.bridge!),
     out: values.out!,
+    only: values.only ?? null,
     actions,
     since,
     limit: positive("limit", values.limit, Infinity, true),
@@ -314,6 +323,7 @@ export async function main(
   let options: Options;
   let out: string;
   let rows: SampleRow[];
+  let only: OnlyList | null = null;
   try {
     options = parseOptions(argv);
     out = await reportPath(options.out, cwd, REPOSITORY_ROOT);
@@ -324,8 +334,21 @@ export async function main(
       throw new UsageError("--sample cannot be read");
     }
     rows = readSample(csv);
+    if (options.only !== null) {
+      let list: string;
+      try {
+        list = await readFile(resolve(cwd, options.only), "utf8");
+      } catch {
+        throw new UsageError("--only cannot be read");
+      }
+      only = readOnlyList(list);
+    }
   } catch (error) {
-    if (error instanceof UsageError || error instanceof SampleError) {
+    if (
+      error instanceof UsageError ||
+      error instanceof SampleError ||
+      error instanceof OnlyListError
+    ) {
       io.err(`${error.message}\n\n${USAGE}\n`);
       return 2;
     }
@@ -334,11 +357,14 @@ export async function main(
 
   const skipped = emptySkips();
   let notSelected = 0;
+  let outside = 0;
   const selected: SampleRow[] = [];
   for (const row of rows) {
     const classification = classify(row);
     if (classification.kind === "skip") {
       skipped[classification.reason] += 1;
+    } else if (only !== null && !inSample(row, only)) {
+      outside += 1;
     } else if (
       (options.actions !== null && !options.actions.has(classification.action)) ||
       (options.since !== null && !(Date.parse(row.time) >= options.since)) ||
@@ -353,7 +379,10 @@ export async function main(
   // The report is written once before any request, so a folder it cannot be written to stops the
   // run before it starts.
   try {
-    await writeFile(out, renderReport([], summarize([], skipped, notSelected)));
+    await writeFile(
+      out,
+      renderReport([], summarize([], skipped, notSelected, only === null ? null : outside)),
+    );
   } catch {
     io.err(`--out cannot be written\n\n${USAGE}\n`);
     return 2;
@@ -371,10 +400,14 @@ export async function main(
     results.push(result);
     if (results.length % PROGRESS_EVERY === 0) {
       io.err(`replayed ${results.length} of ${selected.length}\n`);
-      await writeReport(out, results, summarize(results, skipped, notSelected));
+      await writeReport(
+        out,
+        results,
+        summarize(results, skipped, notSelected, only === null ? null : outside),
+      );
     }
   }
-  const summary = summarize(results, skipped, notSelected);
+  const summary = summarize(results, skipped, notSelected, only === null ? null : outside);
   await writeReport(out, results, summary);
   io.out(formatSummary(summary));
   return summary.verdict === "fail" ? 1 : 0;

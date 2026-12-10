@@ -8,6 +8,7 @@
 import { keyHashPrefix } from "../../bridge/src/callers.js";
 import { classify, isSafeRequest, requestUrl, sendsAction } from "./classify.js";
 import { compareAnswers, type Answer, type Difference } from "./compare.js";
+import { explainAnswers } from "./explain.js";
 import type { Pacer } from "./pace.js";
 import type { SampleRow } from "./sample.js";
 
@@ -32,6 +33,8 @@ export interface CaseResult {
    */
   outcome: Outcome;
   differences: Difference[];
+  /** The documented differences set aside (explain.ts), when there were any. */
+  explained?: string[];
   /** The hash prefix of the request's key (`keyOf`: the first `accessKey`), when it has one. */
   keyPrefix?: string;
   /** Why the case is an `error`, keys scrubbed. */
@@ -57,10 +60,10 @@ const MIN_SCRUBBED_KEY = 8;
 /** The wait after a `429` without a `Retry-After` in seconds. */
 const DEFAULT_RETRY_AFTER_S = 60;
 
-const isKeyName = (name: string | undefined) => name?.toLowerCase() === "accesskey";
+export const isKeyName = (name: string | undefined) => name?.toLowerCase() === "accesskey";
 
 /** Every `accessKey` parameter of a query (name in any letter case), in order: decoded and as recorded. */
-function keysOf(query: string): { key: string; recorded: string }[] {
+export function keysOf(query: string): { key: string; recorded: string }[] {
   if (query === "") return [];
   return query.split("&").flatMap((parameter) => {
     const [[name, key] = []] = new URLSearchParams(parameter);
@@ -219,7 +222,12 @@ export async function* replay(
           }),
         ),
       );
-    const result = (outcome: Outcome, differences: Difference[] = [], error?: string) => {
+    const result = (
+      outcome: Outcome,
+      differences: Difference[] = [],
+      error?: string,
+      explained: string[] = [],
+    ) => {
       const out: CaseResult = {
         row: { ...row, query: withKeysMasked(row.query) },
         action,
@@ -229,6 +237,7 @@ export async function* replay(
       // The request's key as the bridge reads it (`accessKeyOf`): the first value, if not empty.
       if (keys[0]?.key) out.keyPrefix = keyHashPrefix(keys[0].key);
       if (error !== undefined) out.error = scrubAll.value(error);
+      if (explained.length > 0) out.explained = explained;
       return out;
     };
 
@@ -250,8 +259,13 @@ export async function* replay(
         yield result("changed");
         continue;
       }
-      const differences = compareAnswers(firstOld, bridge, action);
-      yield result(differences.length === 0 ? "same" : "different", differences);
+      const { differences, explained } = explainAnswers(action, firstOld, bridge);
+      yield result(
+        differences.length === 0 ? "same" : "different",
+        differences,
+        undefined,
+        explained,
+      );
     } catch (error) {
       yield result("error", [], describeError(error));
     }

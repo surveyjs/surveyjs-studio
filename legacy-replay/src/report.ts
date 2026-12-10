@@ -18,17 +18,25 @@ export interface Summary {
   skipped: Record<SkipReason, number>;
   /** Replayable rows left out by `--actions`, `--since` or `--limit`. */
   notSelected: number;
+  /** Replayable rows `--only` left out (an id or a key the target does not hold); `null` without it. */
+  outside: number | null;
   /**
    * `fail` when any case is `different` or an `error` (the command then exits 1); `changed` and
    * `rate-limited` cases are counted but do not fail.
    */
   verdict: "pass" | "fail";
+  /** The documented differences set aside (explain.ts), by kind: how many cases had each. */
+  explained: Record<string, number>;
   /** The actions whose old answers mostly changed between their two calls (`VARIES`). */
   varies: string[];
 }
 
 /** An action varies when more than half of its cases, and at least this many, are `changed`. */
 const VARIES_MIN_CASES = 5;
+
+/** `; outside the sample n` after a run with `--only`, nothing without it. */
+const outsideText = (summary: Summary) =>
+  summary.outside === null ? "" : `; outside the sample ${summary.outside}`;
 
 /** The verdict line's reason: the counts that decide it. */
 function verdictText(summary: Summary): string {
@@ -43,6 +51,7 @@ export function summarize(
   results: readonly CaseResult[],
   skipped: Record<SkipReason, number>,
   notSelected: number,
+  outside: number | null = null,
 ): Summary {
   const actions: Record<string, Record<Outcome, number>> = {};
   for (const action of [...new Set(results.map((result) => result.action))].sort()) {
@@ -52,6 +61,12 @@ export function summarize(
     >;
   }
   for (const result of results) actions[result.action]![result.outcome] += 1;
+  const explained: Record<string, number> = {};
+  for (const kind of results.flatMap((result) => result.explained ?? []).sort()) {
+    // "3 responses newer than the copy" counts under one kind, whatever the number.
+    const name = kind.replace(/^\d+ responses? /, "responses ");
+    explained[name] = (explained[name] ?? 0) + 1;
+  }
   const fails = results.some(
     (result) => result.outcome === "different" || result.outcome === "error",
   );
@@ -65,6 +80,8 @@ export function summarize(
     actions,
     skipped: { ...skipped },
     notSelected,
+    outside,
+    explained,
     verdict: fails ? "fail" : "pass",
     varies,
   };
@@ -96,7 +113,8 @@ export function formatSummary(summary: Summary): string {
     line(header),
     ...rows.map((row) => line(row) + flag(row)),
     "",
-    `skipped: ${skipped}; not selected ${summary.notSelected}`,
+    ...Object.entries(summary.explained).map(([kind, count]) => `explained: ${kind} ${count}`),
+    `skipped: ${skipped}; not selected ${summary.notSelected}${outsideText(summary)}`,
     `verdict: ${verdictText(summary)}`,
     "",
   ].join("\n");
@@ -160,7 +178,7 @@ export function renderReport(results: readonly CaseResult[], summary: Summary): 
   }
   parts.push(
     "</table></div>",
-    `<p class="muted">Skipped: ${SKIP_REASONS.map((reason) => `${reason} ${summary.skipped[reason]}`).join(", ")}; not selected ${summary.notSelected}.</p>`,
+    `<p class="muted">Skipped: ${SKIP_REASONS.map((reason) => `${reason} ${summary.skipped[reason]}`).join(", ")}; not selected ${summary.notSelected}${outsideText(summary)}.</p>`,
   );
   for (const action of Object.keys(summary.actions)) {
     parts.push(`<h2 id="action-${escapeHtml(action)}">${escapeHtml(action)}</h2>`);
@@ -173,6 +191,11 @@ export function renderReport(results: readonly CaseResult[], summary: Summary): 
       );
       if (result.error !== undefined)
         parts.push(`<pre class="error">${escapeHtml(result.error)}</pre>`);
+      if (result.explained !== undefined) {
+        parts.push(
+          `<div class="muted">Explained: ${escapeHtml(result.explained.join("; "))}</div>`,
+        );
+      }
       if (result.differences.length > 0) {
         parts.push(
           '<div class="wide"><table><tr><th>At</th><th>Old service</th><th>Bridge</th></tr>',

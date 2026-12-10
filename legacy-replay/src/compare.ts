@@ -1,9 +1,11 @@
 // The replay's comparison rules (ADR 0041 point 3): the old service's answer is the expected one,
 // the bridge's the actual one. Compared: the status, the headers callers read (ADR 0039 point 1),
-// and the body: JSON as parsed (property names, their order and values exact; arrays in order but
-// for `UNORDERED`), anything else byte for byte. Every other header is ignored: trace ids, `Date`,
-// `Server`, platform headers and cookies, chunking and `Content-Length` (equal bodies have equal
-// lengths; unequal ones are reported by the body).
+// and the body: JSON as parsed (property names and values exact, their order not, as the
+// compatibility rule says; arrays in order but for `UNORDERED`; JSON in a string by its value; the
+// old body read as the old service's reader read it), anything else byte for byte. Every other
+// header is ignored: trace ids, `Date`, `Server`, platform headers and cookies, chunking and
+// `Content-Length` (equal bodies have equal lengths; unequal ones are reported by the body).
+import { parseStoredJson } from "@surveyjs-studio/legacy-json";
 
 /** An answer as read: status, headers (lower-case names) and the body's bytes. */
 export interface Answer {
@@ -58,12 +60,54 @@ function isText(contentType: string | undefined): boolean {
   );
 }
 
-function parseJson(body: Buffer): { value: unknown } | undefined {
+function parseStrict(text: string): { value: unknown } | undefined {
   try {
-    return { value: JSON.parse(body.toString("utf8")) as unknown };
+    return { value: JSON.parse(text) as unknown };
   } catch {
     return undefined;
   }
+}
+
+/** Text that may hold a JSON object or array (an export's file, a definition in a string). */
+const OBJECT_OR_ARRAY = /^\s*[[{]/;
+
+const HTML_QUOTE = /&(quot|#34|#x22);/i;
+const ENTITIES: Readonly<Record<string, string>> = {
+  quot: '"',
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  apos: "'",
+};
+
+/** HTML entities decoded: the named ones above and numeric ones. */
+function decodeHtml(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
+    if (name.startsWith("#")) {
+      const code =
+        name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : entity;
+    }
+    return ENTITIES[name.toLowerCase()] ?? entity;
+  });
+}
+
+/**
+ * An answer's body as JSON: any value when the old answer's type is JSON, else an object or array
+ * only. The old service's body is read as its own reader read stored text (strict, else its
+ * lenient syntax: definitions it stored that way it sent back as stored); the bridge's strictly.
+ */
+function bodyJson(
+  body: Buffer,
+  side: "old" | "bridge",
+  anyValue: boolean,
+): { value: unknown } | undefined {
+  let text = body.toString("utf8");
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
+  if (!anyValue && !OBJECT_OR_ARRAY.test(text)) return undefined;
+  return side === "old" ? parseStoredJson(text) : parseStrict(text);
 }
 
 /** The part of `whole` around `offset`, with `…` where it was cut. */
@@ -136,19 +180,50 @@ function compareJson(
     const want = expected as Record<string, unknown>;
     const got = actual as Record<string, unknown>;
     const wantKeys = Object.keys(want);
-    const gotKeys = Object.keys(got);
-    if (canonical(wantKeys) !== canonical(gotKeys)) {
-      out.push({ at, expected: wantKeys, actual: gotKeys });
+    // The order of properties is not compared: the bridge does not reproduce it (legacy-compat.md,
+    // "the key order and whitespace of JSON"); Studio's JSON columns keep their own order.
+    const sortedWant = [...wantKeys].sort();
+    const sortedGot = Object.keys(got).sort();
+    if (canonical(sortedWant) !== canonical(sortedGot)) {
+      out.push({ at, expected: sortedWant, actual: sortedGot });
     }
     for (const key of wantKeys) {
-      // A ProblemDetails `traceId` differs on every call (ADR 0039 point 1): its presence and
-      // place in the order are compared above, its value is not.
+      // A ProblemDetails `traceId` differs on every call (ADR 0039 point 1): its presence is
+      // compared above, its value is not.
       if (pattern === "body.json" && key === "traceId") continue;
       if (Object.hasOwn(got, key)) {
         compareJson(want[key], got[key], `${at}.${key}`, `${pattern}.${key}`, unordered, out);
       }
     }
     return;
+  }
+  if (typeof expected === "string" && typeof actual === "string" && expected !== actual) {
+    // JSON held in a string (getSurveyInfo's `Json`, a `Theme`) is written again by Studio: compared
+    // by its value, read on each side as its body is.
+    let oldValue = OBJECT_OR_ARRAY.test(expected) ? parseStoredJson(expected) : undefined;
+    let bridgeValue = OBJECT_OR_ARRAY.test(actual) ? parseStrict(actual) : undefined;
+    // The old getSurveyInfo sent `Json` HTML-encoded, and the bridge does too: read both decoded.
+    if (
+      (oldValue === undefined || bridgeValue === undefined) &&
+      HTML_QUOTE.test(expected + actual)
+    ) {
+      const [oldText, bridgeText] = [decodeHtml(expected), decodeHtml(actual)];
+      if (OBJECT_OR_ARRAY.test(oldText) && OBJECT_OR_ARRAY.test(bridgeText)) {
+        oldValue = parseStoredJson(oldText);
+        bridgeValue = parseStrict(bridgeText);
+      }
+    }
+    if (oldValue !== undefined && bridgeValue !== undefined) {
+      compareJson(
+        oldValue.value,
+        bridgeValue.value,
+        `${at}(json)`,
+        `${pattern}(json)`,
+        unordered,
+        out,
+      );
+      return;
+    }
   }
   if (!Object.is(expected, actual)) out.push({ at, expected, actual });
 }
@@ -174,10 +249,18 @@ export function compareAnswers(
   }
   if (oldAnswer.body.equals(bridgeAnswer.body)) return out;
   const contentType = oldAnswer.headers["content-type"];
-  const oldJson = isJson(contentType) ? parseJson(oldAnswer.body) : undefined;
+  const anyValue = isJson(contentType);
+  const oldJson = bodyJson(oldAnswer.body, "old", anyValue);
   if (oldJson !== undefined) {
-    const bridgeJson = parseJson(bridgeAnswer.body);
-    if (bridgeJson === undefined) {
+    const bridgeJson = bodyJson(bridgeAnswer.body, "bridge", anyValue);
+    if (bridgeJson === undefined && !anyValue) {
+      // An object or array in a file the bridge answers otherwise: compared as the file it is.
+      if (isText(contentType)) {
+        compareText(oldAnswer.body.toString("utf8"), bridgeAnswer.body.toString("utf8"), out);
+      } else {
+        compareBytes(oldAnswer.body, bridgeAnswer.body, out);
+      }
+    } else if (bridgeJson === undefined) {
       out.push({
         at: "body.json",
         expected: oldJson.value,

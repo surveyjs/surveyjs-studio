@@ -100,6 +100,19 @@ describe("replay", () => {
     });
   });
 
+  it("counts a case whose differences are all documented as same, naming them", async () => {
+    const info = (isPublished: string) => `{"Info":{"Name":"S","IsPublished":${isPublished}}}`;
+    const { results } = await collect([sampleRow("/private/Surveys/getSurveyInfo")], {
+      old: [{ body: info("null") }, { body: info("null") }],
+      bridge: [{ body: info("true") }],
+    });
+    expect(results[0]).toMatchObject({
+      outcome: "same",
+      differences: [],
+      explained: ["IsPublished null→boolean"],
+    });
+  });
+
   it("counts an old answer that changes between its two calls as changed, not a difference", async () => {
     const { results } = await collect([sampleRow("/private/Surveys/getSurveyPublicResults")], {
       old: [{ body: '{"data":[1]}' }, { body: '{"data":[1,2]}' }],
