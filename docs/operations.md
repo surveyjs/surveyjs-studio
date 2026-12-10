@@ -612,7 +612,8 @@ the same values for the local check. The ones that matter here:
 
 The data reaches it with [the migration tool](operations/hosted-migration.md), and the switch window follows
 [Hosted cutover](operations/hosted-cutover.md), which also gives the rule for rolling back a deploy once the database has
-migrations.
+migrations. [The cutover runbook](operations/hosted-cutover-runbook.md) holds the whole sequence, from the
+announcements to the end of the checking month.
 
 #### Purging the deleted-response copies
 

@@ -135,7 +135,7 @@ delete everything outside the new one. To copy something else into a target, `wi
 
 1. **Before everything:** the SurveyJS team's inputs (below); `plan` on the real source for the volumes; a test
    migration (`copy --sample`, `verify --sample`, then `wipe`).
-2. **Pre-copy,** days before the window, the old service live: `copy` on the real target. It takes about a day.
+2. **Pre-copy,** days before the window, the old service live: `copy` on the real target. It takes one to two days.
 3. **Daily:** `delta`, then `reconcile`, until the window. Each is smaller than the one before, and each measures the
    time of the window's own runs ([Timing the window](#timing-the-window)).
 4. **The day before the window,** after that day's `delta` and then `reconcile`: `verify --full`. Read the report; fix
