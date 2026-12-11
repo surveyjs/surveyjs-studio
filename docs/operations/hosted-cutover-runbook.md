@@ -38,7 +38,8 @@ To decide: the names for each role, and who can be reached during the window and
 4. **Everything [Hosted cutover › Before the window](hosted-cutover.md#before-the-window) lists is ready:** no pending
    database migration, `demoapi.surveyjs.io` up and forwarded to, the test account with its migrated key and a Personal
    API token, the settings file, both time-to-lives lowered.
-5. **The announcements went out** and the privacy statement update is ready to publish.
+5. **The announcements went out** and the privacy statement update is ready to publish. The owner of the survey whose
+   responses are not migrated (plan-hosted, open points) has been told.
 
 **In the window:** go only when `pnpm cutover` reaches step 6 with every step green: the freeze holds, the final
 `delta` and `reconcile` ran, `verify --no-pending` has no difference, and the integrity checks passed. Anything else is
@@ -51,21 +52,21 @@ To decide: whether a window that runs past 12 hours is a no-go by itself, or the
 `T` is the window's day. The steps after the date is set follow one another; the durations are orders of magnitude
 from the test migration.
 
-| When                   | What                                                                                                                    | Who                       |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| Before the date        | The test migration and its checks pass; the SurveyJS team signs off this runbook and sets `T`                           | operator, SurveyJS team   |
-| `T` − 14 to 7 days     | [Announcements](#announcements) to users and integrators                                                                | SurveyJS team             |
-| about `T` − 7 days     | The new server resized to production size (one-way: the disk cannot shrink); the test data `wipe`d                      | operator                  |
-| from then              | The pre-copy: `copy` of everything while the old service runs, one to two days; then a `verify --full`                  | operator                  |
-| daily until `T` − 1    | `delta`, then `reconcile`, a few hours each; their times are the window's estimate                                      | operator                  |
-| `T` − 2 days at latest | The time-to-live of both DNS records lowered                                                                            | DNS owner                 |
-| `T` − 1                | That day's `delta` and `reconcile`, then `verify --full` (most of a day); read the report; the checks of the day before | operator                  |
-| `T`, start             | [The window](#the-window): the freeze, then `pnpm cutover`                                                              | SurveyJS team, operator   |
-| `T`, after go          | A full database backup, then both DNS records switched; the privacy statement published                                 | operator, DNS owner, site |
-| `T`, first hour        | [Watch](#watch) closely                                                                                                 | watcher                   |
-| `T` + 1 day            | `LEGACY_KEY_REVOKE` on; the time-to-lives back up                                                                       | operator, DNS owner       |
-| `T` + 30 days          | [The purge](#the-purge-of-deleted-responses) of `deleted_responses`                                                     | operator                  |
-| `T` + one month        | [The end of the checking month](#the-checking-month): today's Studio server and the `production` branch removed         | operator, SurveyJS team   |
+| When                   | What                                                                                                                                                 | Who                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| Before the date        | The test migration and its checks pass; the SurveyJS team signs off this runbook and sets `T`                                                        | operator, SurveyJS team   |
+| `T` − 14 to 7 days     | [Announcements](#announcements) to users and integrators                                                                                             | SurveyJS team             |
+| by `T` − 7 days        | The new server resized to production size (one-way: the disk cannot shrink); the test data `wipe`d                                                   | operator                  |
+| from then              | The pre-copy: `copy` of everything while the old service runs, one to two days, with the surveys whose responses stay behind; then a `verify --full` | operator                  |
+| daily until `T` − 1    | `delta`, then `reconcile`, a few hours each; their times are the window's estimate                                                                   | operator                  |
+| `T` − 2 days at latest | The time-to-live of both DNS records lowered                                                                                                         | DNS owner                 |
+| `T` − 1                | That day's `delta` and `reconcile`, then `verify --full` (most of a day); read the report; the checks of the day before                              | operator                  |
+| `T`, start             | [The window](#the-window): the freeze, then `pnpm cutover`                                                                                           | SurveyJS team, operator   |
+| `T`, after go          | A full database backup, then both DNS records switched; the privacy statement published                                                              | operator, DNS owner, site |
+| `T`, first hour        | [Watch](#watch) closely                                                                                                                              | watcher                   |
+| `T` + 1 day            | `LEGACY_KEY_REVOKE` on; the time-to-lives back up                                                                                                    | operator, DNS owner       |
+| `T` + 30 days          | [The purge](#the-purge-of-deleted-responses) of `deleted_responses`                                                                                  | operator                  |
+| `T` + one month        | [The end of the checking month](#the-checking-month): today's Studio server and the `production` branch removed                                      | operator, SurveyJS team   |
 
 To decide: the date `T`, the time the window starts, and the weekday. The window can take most of a working day, and
 the switch should fall at a quiet hour ([Taking over › The switch](legacy-api-takeover.md#3-the-switch)): start early

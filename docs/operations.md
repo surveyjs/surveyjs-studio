@@ -650,13 +650,18 @@ repository ([plan-hosted rule 6](../plan-hosted.md)); the ADR gets them rounded.
 
 #### Restoring once
 
-Before the cutover the restore is rehearsed once into a scratch instance, with a deleted survey as the check:
+Rehearsed on the new server on 2026-12-11, during the test migration, in place. All three parts passed:
 
-1. **The database:** a point-in-time restore from the backups to a moment before the survey was deleted, into a
-   separate database, and Studio started on it.
-2. **A file:** a deleted file brought back from the bucket's old versions.
+1. **The database:** the latest backup and the WAL archive restored over the running database, which was kept aside
+   until the check passed. A survey made after the last backup came back, and the counts matched.
+2. **A file:** a file deleted from the files bucket brought back from its nightly copy in the backup bucket.
+3. **A lost server:** the server deleted, a new one built with the same playbooks and address, and the database and
+   the files restored from the backups before Studio started.
 
-The commands and the places are in the private deployment notes; this repository keeps the outline and the result.
+A point-in-time restore (to a moment before a mistake) and a file from the files bucket's old versions are possible
+by hand. The commands and the places are in the private deployment notes; this repository keeps the outline and the
+result. A browser keeps a file it has loaded for an hour (`Cache-Control`), so check a restored file with a request of
+its own.
 
 ### Mode 4: development
 

@@ -156,3 +156,31 @@ estimate are re-measured with the new stats.
 - **When:** the generator, the check and the commands are built in Step 8; the run on the new server, the production
   measurement and the restore happen once that server is built, and their figures are added here, rounded
   (plan-hosted rule 6).
+
+## Changed 2026-12-11: what the test migration measured
+
+The test migration (hosted Step 11, [ADR 0042](0042-one-switch-to-the-new-server.md)) ran on the new server with
+about a tenth of the accounts. Its figures stay private (plan-hosted rule 6). In orders of magnitude, and with the
+decisions they led to:
+
+- **The largest survey's responses are not migrated** (the SurveyJS team, 2026-12-11). The migration tool gets an
+  option naming the surveys whose responses stay behind; the surveys themselves, their history and their files still
+  move (plan-hosted Step 11).
+- **The production-size scale run is dropped.** It was for a survey with millions of responses, and none is left in
+  the migrated data. The test migration's load test (`load-tests/`, real data, the old API's real rates and Studio's
+  heaviest pages) met every threshold. The Table's and the Summary's targets still apply once results on the server is
+  built, after the migration.
+- **The database is a few tens of gigabytes.** History with at most 20 entries per survey (ADR 0036, changed
+  2026-11-25) stays in PostgreSQL and is in the order of ten gigabytes. The server is sized for the database, a
+  restore beside it, the import's WAL and growth (private infrastructure notes).
+- **Object storage is in the order of two terabytes:** the files, and their nightly copy in the backup bucket. No
+  history goes there.
+- **The restore was rehearsed** on the new server, in place rather than into a scratch instance:
+  - the database from its backups and the WAL archive, with a survey made after the last backup coming back;
+  - a deleted file from the nightly copy of the files bucket;
+  - a lost server rebuilt from both.
+
+  [Operations › Restoring](../operations.md#restoring-once) has the outline.
+
+- **The window:** the one-hour target above did not hold. The test migration puts the window at most of a working day,
+  and the SurveyJS team accepts up to 12 hours (2026-12-10; [the cutover runbook](../operations/hosted-cutover-runbook.md)).
