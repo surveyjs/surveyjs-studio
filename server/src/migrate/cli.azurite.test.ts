@@ -364,6 +364,63 @@ describe("migrate:hosted against the local replica", () => {
     }
   });
 
+  it("leaves the responses of the surveys --skip-responses names behind, and verifies green", async () => {
+    const t = sqliteTarget();
+    try {
+      const FEEDBACK = "22222222-0000-4000-8000-a00000000001";
+      const skip = join(folder(), "skip.txt");
+      writeFileSync(skip, `# left behind\n\n${FEEDBACK.toUpperCase()}\n`);
+      const report = join(folder(), "copy.json");
+      expect(
+        await cli(
+          ["copy", "--target", t.envFile, "--skip-responses", skip, "--report", report],
+          capture().io,
+        ),
+      ).toBe(0);
+      const notes = (
+        JSON.parse(readFileSync(report, "utf8")) as { notes: { kind: string; ids: unknown }[] }
+      ).notes.filter((note) => note.kind === "responses_skipped");
+      expect(notes).toEqual([{ kind: "responses_skipped", ids: { surveyId: FEEDBACK } }]);
+      const database = openDatabase(t.target);
+      try {
+        for (const table of [
+          "survey_responses",
+          "completion_markers",
+          "deleted_responses",
+        ] as const) {
+          const rows = await database.db
+            .selectFrom(table)
+            .select("survey_id")
+            .where("survey_id", "=", FEEDBACK)
+            .execute();
+          expect(rows, table).toEqual([]);
+        }
+        expect(
+          await database.db.selectFrom("surveys").select("id").where("id", "=", FEEDBACK).execute(),
+        ).toHaveLength(1);
+      } finally {
+        await database.close();
+      }
+      const verified = capture();
+      expect(
+        await cli(
+          ["verify", "--full", "--target", t.envFile, "--skip-responses", skip],
+          verified.io,
+        ),
+      ).toBe(0);
+      expect(verified.out).toContain("verify --full: OK");
+      // Without the copy's list, the commands after it refuse.
+      const refused = capture();
+      expect(await cli(["delta", "--target", t.envFile], refused.io)).toBe(2);
+      expect(refused.err).toContain("Refused: the target's copy left the responses of 1 survey");
+      expect(
+        await cli(["reconcile", "--target", t.envFile, "--skip-responses", skip], capture().io),
+      ).toBe(0);
+    } finally {
+      await t.drop();
+    }
+  });
+
   it("without --target copies into a scratch target it prints and leaves", async () => {
     const result = capture();
     expect(await cli(["copy", "--sample", "0"], result.io)).toBe(0);

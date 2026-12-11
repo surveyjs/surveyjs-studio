@@ -214,8 +214,12 @@ type Window = {
   status(): Promise<MigrateStatus>;
 };
 
-/** A copied and fully verified target, the new Studio on it, the bridge, and the settings. */
-async function openWindow(): Promise<Window> {
+/**
+ * A copied and fully verified target, the new Studio on it, the bridge, and the settings.
+ * `skipResponses`: surveys whose responses the copy leaves behind (`--skip-responses`, and
+ * `CUTOVER_SKIP_RESPONSES` in the settings).
+ */
+async function openWindow(options: { skipResponses?: string[] } = {}): Promise<Window> {
   const dir = folder();
   const sqlitePath = join(dir, "target.db");
   const filesPath = join(dir, "files");
@@ -235,9 +239,15 @@ async function openWindow(): Promise<Window> {
       targetEnv,
       ...extra,
     ]);
-  const copied = await migrate("copy");
+  const skipFile = slashes(join(dir, "skip-responses.txt"));
+  const skipping: string[] = [];
+  if (options.skipResponses) {
+    writeFileSync(skipFile, options.skipResponses.map((id) => `${id}\n`).join(""));
+    skipping.push("--skip-responses", skipFile);
+  }
+  const copied = await migrate("copy", ...skipping);
   expect(copied.exitCode, copied.stderr).toBe(0);
-  const verified = await migrate("verify", "--full");
+  const verified = await migrate("verify", "--full", ...skipping);
   expect(verified.stdout, verified.stderr).toMatch(/verify --full: OK, 0 differences/);
   expect(verified.exitCode).toBe(0);
 
@@ -298,6 +308,7 @@ async function openWindow(): Promise<Window> {
       `CUTOVER_API_TOKEN=${apiToken}`,
       `CUTOVER_ACCESS_KEY=${accessKey}`,
       `CUTOVER_PUBLIC_SURVEY_ID=${publicSurveyId}`,
+      ...(options.skipResponses ? [`CUTOVER_SKIP_RESPONSES=${skipFile}`] : []),
       "",
     ].join("\n");
   const settingsFile = join(dir, "cutover.env");
@@ -512,6 +523,33 @@ describe("pnpm cutover from the local replica to a SQLite target", () => {
     // The whole window, the integrity checks' writes included, wrote nothing to the replica.
     expect(await replicaSnapshot()).toEqual(before);
   });
+
+  it(
+    "with responses left behind (CUTOVER_SKIP_RESPONSES): every step green, then go",
+    { timeout: SCENARIO_TIMEOUT },
+    async () => {
+      // A survey with responses that the integrity checks do not use.
+      const campaign = "22222222-0000-4000-8000-a00000000004";
+      const window = await openWindow({ skipResponses: [campaign] });
+      const record = join(window.dir, "record.jsonl");
+      const result = await window.cutover(record, ["y", "y", "y", "y", "y", "go"]);
+      expect(result.err).toBe("");
+      expect(result.code, result.out).toBe(0);
+      expect(stepsOf(entriesOf(record))).toEqual(PASSED_WINDOW);
+      const status = await window.status();
+      for (const command of ["delta", "reconcile", "verify"] as const) {
+        expect(status.last[command], command).toMatchObject({ exitCode: 0 });
+        expect(status.last[command]?.options, command).toContain("--skip-responses");
+      }
+      const held = await window.database.db
+        .selectFrom("survey_responses")
+        .select("id")
+        .where("survey_id", "=", campaign)
+        .execute();
+      expect(held).toEqual([]);
+      expectNoSecrets(window, result.out, result.err, readFileSync(record, "utf8"));
+    },
+  );
 
   it(
     "a row changed in the target before verify: no-go at verify, nothing written to the replica",

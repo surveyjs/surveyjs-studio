@@ -50,6 +50,8 @@ describe("migrate:hosted arguments", () => {
         "0.25",
         "--include",
         "ids.txt",
+        "--skip-responses",
+        "skip.txt",
         "--report",
         "r.json",
         "--dump",
@@ -71,6 +73,7 @@ describe("migrate:hosted arguments", () => {
       target: "t.env",
       sample: 0.25,
       include: "ids.txt",
+      skipResponses: "skip.txt",
       report: "r.json",
       dump: "d",
       full: true,
@@ -96,6 +99,23 @@ describe("migrate:hosted arguments", () => {
   it("names the new switches in the usage", () => {
     expect(USAGE).toContain("--no-pending");
     expect(USAGE).toContain("--even-if-used");
+    expect(USAGE).toContain("--skip-responses <file>");
+  });
+
+  it("--skip-responses is for copy, verify, delta and reconcile only", () => {
+    for (const command of ["copy", "verify", "delta", "reconcile"]) {
+      expect(parseArgs([command, "--skip-responses", "s.txt"])).toMatchObject({
+        kind: "run",
+        skipResponses: "s.txt",
+      });
+    }
+    for (const command of ["plan", "wipe", "status"]) {
+      expect(parseArgs([command, "--skip-responses", "s.txt"]), command).toEqual({
+        kind: "usage-error",
+        message: "--skip-responses is for copy, verify, delta and reconcile",
+      });
+    }
+    expect(parseArgs(["copy"])).toMatchObject({ skipResponses: null });
   });
 
   it("refuses a missing or unknown command, an unknown flag and a flag without value", () => {
@@ -555,6 +575,78 @@ FILES_PATH=${join(dir, "f")}
         options: ["--target", t.envFile],
       });
     }
+  });
+
+  it("an unreadable --skip-responses file is a usage error (exit 2), before anything is opened", async () => {
+    const result = capture();
+    const missing = join(folder(), "nope.txt");
+    expect(
+      await run(["copy", "--skip-responses", missing], result.io, {
+        env: LEGACY_ENV,
+        openSource: untouchable,
+      }),
+    ).toBe(2);
+    expect(result.err).toContain(`Cannot read the skip-responses file: ${missing}`);
+    expect(result.out).not.toContain("scratch");
+  });
+
+  it("delta, reconcile and verify refuse (exit 2) a --skip-responses list other than the copy's", async () => {
+    const list = (...ids: string[]) => {
+      const path = join(folder(), "skip.txt");
+      writeFileSync(path, ids.map((id) => `${id}\n`).join(""));
+      return path;
+    };
+    const A = "22222222-0000-4000-8000-a00000000001";
+    const B = "22222222-0000-4000-8000-a00000000002";
+    const cases: { stored: string[] | undefined; given: string[] | null; why: string }[] = [
+      { stored: [A], given: null, why: "pass the copy's --skip-responses" },
+      { stored: [A], given: [B], why: "pass the copy's --skip-responses" },
+      { stored: [], given: [A], why: "took every survey's responses" },
+      // A copy from before the option recorded no list: it took every survey's responses.
+      { stored: undefined, given: [A], why: "took every survey's responses" },
+    ];
+    for (const command of ["delta", "reconcile", "verify"]) {
+      for (const { stored, given, why } of cases) {
+        const t = await targetFolder();
+        await setState(t.path, {
+          sample: null,
+          "copy:complete": { at: "2026-01-01T00:00:00.000Z" },
+          source: sourceFingerprint(legacyOf(LEGACY_ENV)),
+          ...(stored !== undefined && { "skip-responses": stored }),
+        });
+        const result = capture();
+        const argv = [command, "--target", t.envFile];
+        if (given !== null) argv.push("--skip-responses", list(...given));
+        expect(
+          await run(argv, result.io, { env: LEGACY_ENV, openSource: untouchable }),
+          `${command} ${JSON.stringify({ stored, given })}`,
+        ).toBe(2);
+        expect(result.err).toContain(`Refused: the target's copy`);
+        expect(result.err).toContain(why);
+        expect(await getState(t.path, "skip-responses")).toEqual(stored);
+      }
+    }
+  });
+
+  it("copy refuses (exit 2) a --skip-responses list other than the one a started copy recorded", async () => {
+    const path = join(folder(), "skip.txt");
+    writeFileSync(path, "22222222-0000-4000-8000-a00000000002\n");
+    const t = await targetFolder();
+    const stored = ["22222222-0000-4000-8000-a00000000001"];
+    await setState(t.path, {
+      sample: null,
+      source: sourceFingerprint(legacyOf(LEGACY_ENV)),
+      "skip-responses": stored,
+    });
+    const result = capture();
+    expect(
+      await run(["copy", "--target", t.envFile, "--skip-responses", path], result.io, {
+        env: LEGACY_ENV,
+        openSource: untouchable,
+      }),
+    ).toBe(2);
+    expect(result.err).toContain("pass the copy's --skip-responses, or wipe the target");
+    expect(await getState(t.path, "skip-responses")).toEqual(stored);
   });
 
   it("a target copied before sources were recorded takes the current one, with a note", async () => {

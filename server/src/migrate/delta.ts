@@ -43,6 +43,7 @@ import { isCompleteMarks, markOf, takeMarks, type HighWaterMarks } from "./marks
 import { collectNamed } from "./named.js";
 import type { EventRec, ViewRec } from "./records.js";
 import type { SampleSet } from "./sample.js";
+import { requireSameSkip } from "./skip.js";
 import type { LegacySource } from "./source/index.js";
 import type { SourceFingerprint } from "./source/fingerprint.js";
 import { guardSource, requireCompleteCopy, requireSameSample } from "./state.js";
@@ -51,6 +52,8 @@ import type { MigrationTarget } from "./target.js";
 export interface DeltaOptions {
   /** Only these accounts' closure (`--sample`, `--include`); default everything. */
   sample?: SampleSet;
+  /** `--skip-responses`: the copy's list; these surveys' response tables are never read. */
+  skipResponses?: ReadonlySet<string>;
   report: Report;
   dump?: DumpWriter;
   /** Surveys whose tables are read at once; default 16. */
@@ -104,7 +107,7 @@ export async function runDelta(
   target: MigrationTarget,
   options: DeltaOptions,
 ): Promise<void> {
-  const { report, sample, dump } = options;
+  const { report, sample, dump, skipResponses } = options;
   const now = options.now ?? (() => new Date());
   const at = () => now().toISOString();
   const size = options.batchSize ?? BATCH;
@@ -116,6 +119,7 @@ export async function runDelta(
 
   await requireCompleteCopy(state);
   await requireSameSample(state, sample);
+  await requireSameSkip(state, skipResponses);
   await guardSource(state, options.fingerprint, at(), progress);
   const marks = await storedMarks(target);
   // Taken before anything is read: whatever changes while this run reads is read again next time.
@@ -223,6 +227,7 @@ export async function runDelta(
     ...(dump && { dump }),
     batchSize: size,
     now,
+    ...(skipResponses && { skipResponses }),
   });
   /** The surveys the target holds after this run (their events, views and files follow). */
   const migrated = new Set<string>();

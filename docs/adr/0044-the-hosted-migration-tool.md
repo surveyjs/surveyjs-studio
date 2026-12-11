@@ -56,7 +56,8 @@ without `--target`: they act on what a copy already put there. `wipe` also needs
   the target, and the completion markers of every survey with a deletion since its last run. A full count of every
   survey's responses is never part of the window.
 - **`verify`** is the go or no-go (point 6). **`wipe`** keeps the schema.
-- **`--sample <share>` and `--include <file>`** select whole accounts (point 7).
+- **`--sample <share>` and `--include <file>`** select whole accounts (point 7). **`--skip-responses <file>`** leaves
+  the responses of the surveys it names behind (see "Changed 2026-12-11").
 
 The tool runs inside the hosted image on the new server (`surveyjs-studio migrate-hosted <command>`), so the bytes
 cross the network once, into the new server's object storage. `pnpm migrate:hosted` runs the same code from a checkout
@@ -218,6 +219,28 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
   run order in Operations makes the last `delta` come after the freeze.
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
+
+## Changed 2026-12-11
+
+Decided after the test migration: the responses of the largest survey are not migrated; the survey itself
+still moves. The tool needed a way to say so that every command honours.
+
+- **`--skip-responses <file>`** names such surveys: one survey id per line, blank lines and `#` comments skipped, ids
+  lower-cased. For a listed survey `copy` and `delta` neither read nor write its responses, completion markers or
+  deletion copies (the source's tables are not read at all); `reconcile` reads and deletes none of them. The survey row,
+  its definition and theme, history, layouts, permissions, saved views, files and events, and its owner's access key,
+  move as before. Its private questions are computed without the responses' answer names: the target holds no answer
+  they would hide. Legacy files only those responses link are not copied.
+- **Recorded like the sample** (point 7): `copy` records the list in the target before its first write (an empty list
+  when none is given). `delta`, `reconcile` and `verify` refuse (exit 2) another list or none, and a later `copy`
+  refuses another one until `wipe`. A target copied before this change holds no list: it took every survey's responses,
+  so a list is refused there. Another list would leave responses copied earlier in place, or never copy those of a
+  survey it no longer names.
+- **`verify`** compares no response of a listed survey (counts, new responses, deletions, the deep walk), so none is a
+  difference or pending. It checks instead that the target holds none of its responses, markers or deletion copies
+  (`skipped_responses`), and notes the survey (`responses_skipped`). `copy` notes each listed survey it copies the same
+  way. An id that is no survey of the source is noted (`skip_responses_unknown`) and ignored, as `--include` notes an id
+  that is no account.
 
 ## Changed 2026-12-08
 

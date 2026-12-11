@@ -78,6 +78,7 @@ import { mapSurvey } from "./map/surveys.js";
 import { changedAfterMarks, markOf, type HighWaterMarks, type SourceStore } from "./marks.js";
 import { collectNamed } from "./named.js";
 import type { SampleSet } from "./sample.js";
+import { noteUnknownSkips, requireSameSkip } from "./skip.js";
 import type { LegacySource } from "./source/index.js";
 import { deletedTableOf, responseTableOf } from "./source/tables.js";
 import type { SourceFingerprint } from "./source/fingerprint.js";
@@ -89,6 +90,11 @@ export interface VerifyOptions {
   full: boolean;
   /** `--sample`: only these accounts' closure, every survey of it compared in depth. */
   sample?: SampleSet;
+  /**
+   * `--skip-responses`: the copy's list. These surveys' response tables are not read; the target
+   * must hold none of their responses, completion markers or deletion copies (`skipped_responses`).
+   */
+  skipResponses?: ReadonlySet<string>;
   /** How many random surveys a full verify compares in depth. */
   deepSample: number;
   /**
@@ -167,11 +173,12 @@ export async function runVerify(
   target: MigrationTarget,
   options: VerifyOptions,
 ): Promise<{ ok: boolean }> {
-  const { report, sample } = options;
+  const { report, sample, skipResponses } = options;
   const { state } = target;
   const concurrency = options.concurrency ?? CONCURRENCY;
   const phase = phaseTimer(report, options.progress ?? (() => undefined));
   await requireSameSample(state, sample);
+  await requireSameSkip(state, skipResponses);
   await guardSource(state, options.fingerprint, new Date().toISOString(), options.progress);
   // A full verify that turns red must not leave an older green one as the incremental's baseline.
   if (options.full) await state.delete(FULL_VERIFY);
@@ -523,11 +530,16 @@ export async function runVerify(
     return { rows, deleted, clients };
   }
   type AfterMarks = Awaited<ReturnType<typeof afterMarksOf>>;
+  const NOTHING_LATE: AfterMarks = { rows: [], deleted: [], clients: new Set() };
 
   const seen = new Set<string>();
+  /** The listed surveys the source holds (the others are noted). */
+  const listed = new Set<string>();
   async function* wantedRows() {
     for await (const row of source.surveys()) {
-      if (wanted(row.id.toLowerCase())) yield row;
+      const surveyId = row.id.toLowerCase();
+      if (skipResponses?.has(surveyId)) listed.add(surveyId);
+      if (wanted(surveyId)) yield row;
     }
   }
   await inParallel(wantedRows(), concurrency, async (row) => {
@@ -545,9 +557,13 @@ export async function runVerify(
     }
     copied.add(surveyId);
     const { postId } = base.record;
+    // Its responses stay behind: its tables are not read, and the target holds none of them.
+    const skipped = skipResponses?.has(surveyId) === true;
+    if (skipped) await judgeSkipped(surveyId);
     /** What changed after the marks, read once (the counts and the deep walk need it). */
     let lateRead: Promise<AfterMarks> | null = null;
-    const lateOf = () => (lateRead ??= afterMarksOf(surveyId, postId));
+    const lateOf = () =>
+      (lateRead ??= skipped ? Promise.resolve(NOTHING_LATE) : afterMarksOf(surveyId, postId));
     // Every response deleted after the marks (the old app's event): what the target still holds
     // of them is pending.
     const allDeletedLate = deletedAllLate.has(surveyId);
@@ -564,8 +580,10 @@ export async function runVerify(
     const fresh =
       since === null
         ? null
-        : await compareNewResponses(surveyId, postId, stored, markOf(since, "tables"));
-    if (fresh !== null) {
+        : skipped
+          ? { rows: 0, names: new Set<string>(), late: false, deletions: false }
+          : await compareNewResponses(surveyId, postId, stored, markOf(since, "tables"));
+    if (fresh !== null && !skipped) {
       // A delete-all since the last full verify: its rows and markers counted (no copies tell
       // which went); after the marks, pending. A deletion copy since: its markers counted.
       if (deletedAllSince.has(surveyId)) await countResponses(surveyId, postId, stored, lateOf);
@@ -612,7 +630,12 @@ export async function runVerify(
     let answerNames: Iterable<string>;
     let pendingNames: boolean;
     let size: number | null = null;
-    if (fresh === null) {
+    if (fresh === null && skipped) {
+      // The copy read none of its responses: the private questions come without their keys.
+      answerNames = [];
+      pendingNames = false;
+      size = 0;
+    } else if (fresh === null) {
       const counted = await countResponses(surveyId, postId, stored, lateOf);
       answerNames = counted.answerNames;
       pendingNames = counted.pendingNames;
@@ -642,7 +665,7 @@ export async function runVerify(
       },
     );
 
-    if (options.full) {
+    if (options.full && !skipped) {
       await countMarkers();
       // One response deleted twice (a retried delete) has two copies; the target keeps one.
       await countSurveyRows(
@@ -659,7 +682,7 @@ export async function runVerify(
     }
     if (deep.has(surveyId)) {
       size ??= (await targetProviders.results.stats(stored)).count;
-      await compareInDepth(surveyId, rec, stored, size, await lateOf());
+      await compareInDepth(surveyId, rec, stored, size, await lateOf(), skipped);
     }
 
     /**
@@ -680,6 +703,7 @@ export async function runVerify(
       );
     }
   });
+  noteUnknownSkips(report, skipResponses, listed);
   for (const id of targetSurveys) {
     // Deleted after the marks (its event): pending; any other one is a difference.
     if (seen.has(id)) continue;
@@ -1002,6 +1026,24 @@ export async function runVerify(
   }
 
   /**
+   * A survey whose responses stay behind (`--skip-responses`): the target holds none of its
+   * responses, completion markers or deletion copies (noted, so the report names it).
+   */
+  async function judgeSkipped(surveyId: string) {
+    const [responses, markers, deleted] = await Promise.all([
+      target.countRows("survey_responses", surveyId),
+      target.countRows("completion_markers", surveyId),
+      target.countRows("deleted_responses", surveyId),
+    ]);
+    report.note("responses_skipped", { surveyId });
+    judge("skipped_responses", { surveyId }, responses + markers + deleted === 0, false, {
+      responses,
+      markers,
+      deleted,
+    });
+  }
+
+  /**
    * Full: the source's rows streamed (never all in memory) and counted as of the marks, exactly
    * against the target's: the complete ones against `stats`, and every row (partial ones too)
    * against the target's row count. Rows changed after the marks, and responses deleted after
@@ -1144,7 +1186,8 @@ export async function runVerify(
    * In depth, through both providers (checks `deep_…`, `responses`, `legacy_files`): the record,
    * definition, theme, history page and snapshots, every response, the layouts and the legacy
    * files the survey's records link. A survey of more than `deepMaxResponses` responses (`size`)
-   * is not walked response by response (noted); its counts are compared all the same.
+   * is not walked response by response (noted); its counts are compared all the same. Nor is one
+   * whose responses stay behind (`skipped`): `judgeSkipped` compared what the target holds.
    */
   async function compareInDepth(
     surveyId: string,
@@ -1152,6 +1195,7 @@ export async function runVerify(
     stored: SurveyRecord,
     size: number,
     late: AfterMarks,
+    skipped: boolean,
   ) {
     const ids = { surveyId };
     const read = await sourceProviders.surveys.getSurvey(surveyId);
@@ -1242,6 +1286,7 @@ export async function runVerify(
     }
 
     await compareLinks();
+    if (skipped) return;
 
     // Every response, both walks in submission order, merged.
     const cap = options.deepMaxResponses ?? DEEP_MAX_RESPONSES;

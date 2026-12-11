@@ -96,24 +96,25 @@ whose `copy` has not finished (a stopped copy is run again until it ends with `c
 | `wipe`      | Empties the target: every table but `schema_migrations`, and every stored file. Needs `--confirm`. |
 | `status`    | Shows what the migration recorded in the target ([`status`](#status)). Reads only the target.      |
 
-| Option                     | Meaning                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--source <env file>`      | The source settings; given, the environment's are not used                                                               |
-| `--target <env file>`      | The target settings (see above)                                                                                          |
-| `--sample <share>`         | Only a share (0 to 1) of the accounts, with their projects: `plan`, `copy`, `verify`, `delta`, `reconcile`               |
-| `--include <file>`         | Accounts always in the sample: a file of account ids, one per line                                                       |
-| `--report <path>`          | Writes the report (ids and counts) as JSON to this file                                                                  |
-| `--dump <dir>`             | `copy` and `delta`: also writes every record, in full, as NDJSON in this folder                                          |
-| `--full`                   | `copy`: copy again the surveys already copied. `verify`: compare everything. `reconcile`: count every survey's responses |
-| `--deep-sample <n>`        | `verify --full`: how many surveys are compared response by response (default 20)                                         |
-| `--deep-max-responses <n>` | `verify`: surveys with more responses get counts and checksums only (default 50000)                                      |
-| `--no-pending`             | `verify`: a pending item fails the run too (exit 1). The window's `verify` uses it                                       |
-| `--confirm <name>`         | `wipe`: the target's name, the PostgreSQL database name or the SQLite file's name                                        |
-| `--even-if-used`           | `wipe`: wipe a target that shows use ([`wipe`](#wipe)); without it such a target is refused                              |
-| `--json`                   | `status`: print it as JSON                                                                                               |
+| Option                     | Meaning                                                                                                                       |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--source <env file>`      | The source settings; given, the environment's are not used                                                                    |
+| `--target <env file>`      | The target settings (see above)                                                                                               |
+| `--sample <share>`         | Only a share (0 to 1) of the accounts, with their projects: `plan`, `copy`, `verify`, `delta`, `reconcile`                    |
+| `--include <file>`         | Accounts always in the sample: a file of account ids, one per line                                                            |
+| `--skip-responses <file>`  | Surveys whose responses stay behind ([Responses left behind](#responses-left-behind)): `copy`, `verify`, `delta`, `reconcile` |
+| `--report <path>`          | Writes the report (ids and counts) as JSON to this file                                                                       |
+| `--dump <dir>`             | `copy` and `delta`: also writes every record, in full, as NDJSON in this folder                                               |
+| `--full`                   | `copy`: copy again the surveys already copied. `verify`: compare everything. `reconcile`: count every survey's responses      |
+| `--deep-sample <n>`        | `verify --full`: how many surveys are compared response by response (default 20)                                              |
+| `--deep-max-responses <n>` | `verify`: surveys with more responses get counts and checksums only (default 50000)                                           |
+| `--no-pending`             | `verify`: a pending item fails the run too (exit 1). The window's `verify` uses it                                            |
+| `--confirm <name>`         | `wipe`: the target's name, the PostgreSQL database name or the SQLite file's name                                             |
+| `--even-if-used`           | `wipe`: wipe a target that shows use ([`wipe`](#wipe)); without it such a target is refused                                   |
+| `--json`                   | `status`: print it as JSON                                                                                                    |
 
 Exit codes: 0 done or green, 1 failed or differences found, 2 a usage error or a refusal (a missing flag, a refused
-`wipe`, a store of the source that does not answer, a source or a sample other than the copy's, a copy that has not
+`wipe`, a store of the source that does not answer, a source, a sample or a `--skip-responses` list other than the copy's, a copy that has not
 finished, a change-time default in local time on a SQL server not on UTC, another run holding the target's
 [run lock](#the-run-lock)). A refused command changes nothing. The
 progress goes to the error output; the summary and the counts of the report go to the standard output.
@@ -130,6 +131,27 @@ Once a copy has started in the target (one that stopped early too), a later `cop
 sample target, for the same reason: it would rewrite the recorded sample and a `reconcile --sample` after it would
 delete everything outside the new one. To copy something else into a target, `wipe` it first.
 `plan --sample` also writes the survey ids and key hashes of the sample, which the replay's filter needs.
+
+### Responses left behind
+
+`--skip-responses <file>` names surveys whose responses are not migrated, by decision (a survey whose responses are too
+many to move in time, say). The file holds one survey id per line; blank lines and `#` comments are skipped, and case
+does not matter. For each listed survey the tool never reads the source's response tables (responses, completion
+markers, deletion copies) and writes none of them: the target holds the survey with no responses. The survey itself
+still moves, with its history, layouts, permissions, saved views, files, events and its owner's access key. The private
+questions are computed without the responses' answer names, which only matters for answers the target does not hold.
+
+Use the same file on every command: `copy` records the list in the target, and `delta`, `reconcile` and `verify` refuse
+another list, or none (exit 2), as they refuse another sample; so does a later `copy` once a copy has started, until
+`wipe`. A target copied before this option took every survey's responses: a list is refused there. To change the list,
+`wipe` the target and copy again. It works with and without `--sample`.
+
+- `delta` copies no response of a listed survey; `reconcile` reads and deletes none of them.
+- `verify` does not compare their responses (counts, new responses, deletions, the deep walk), so they are neither
+  differences nor pending. Instead it checks that the target holds none of them (`skipped_responses`).
+- The report notes each listed survey once (`responses_skipped`: `copy` as it copies the survey, `verify` as it checks
+  it), and an id that is no survey of the source (`skip_responses_unknown`); such an id is ignored.
+- Legacy files that only those responses link are not copied, as nothing links them in the target.
 
 ## The run order
 
@@ -284,6 +306,8 @@ is corrected and a `delta` or `copy --full` runs again.
 | `response_id_differs`, `event_id_differs`                         | A stored row's own id field differs from the key it is stored under; the key is taken, as the old service reads it                                                                                       |
 | `marker_partial_not_boolean`                                      | A completion marker's partial flag is not a Boolean; it is copied as complete                                                                                                                            |
 | `sample_include_unknown`                                          | An account in the `--include` file is not a user of the source                                                                                                                                           |
+| `responses_skipped`                                               | `copy`, `verify`: a survey in the `--skip-responses` file; its responses were not read nor copied ([Responses left behind](#responses-left-behind))                                                      |
+| `skip_responses_unknown`                                          | `copy`, `verify`: an id in the `--skip-responses` file is not a survey of the source; it is ignored                                                                                                      |
 | `reconcile_response_copied_again`                                 | A response a deletion copy names that the source holds again (posted again, same id): kept, and copied back                                                                                              |
 | `reconcile_count_skipped_size`                                    | `reconcile` did not count the responses of a very large survey inside the window                                                                                                                         |
 | `person_kept_unseeded`                                            | `reconcile` kept, and `verify` found, an account the migration did not create (an administrator, an account made at sign-in)                                                                             |
@@ -301,7 +325,7 @@ is corrected and a `delta` or `copy --full` runs again.
   on), `reconcile` (a `delta` after the last `reconcile`), the record checks (`surveys`, `definitions`, `themes`,
   `history`, `layouts`, `permissions`, `private_questions`, `views`, `own_files`, `legacy_files`, `legacy_file_count`,
   `people`, `projects`, `members`, `identities`, `keys`), the response checks (`response_counts`, `responses`,
-  `new_responses`, `deletions`), the deep ones (`deep_surveys`, `deep_history`, `deep_layouts`) and the two for what the
+  `new_responses`, `deletions`, and `skipped_responses` for [responses left behind](#responses-left-behind)), the deep ones (`deep_surveys`, `deep_history`, `deep_layouts`) and the two for what the
   copy does not take (`not_copied_api_tokens`, `not_copied_user_files`).
 - **A difference** means the target does not match the source as of the high-water marks. Any difference is a no-go:
   find the cause (the ids are in the report), correct it, and run `delta` or `copy --full` and `verify` again. Never

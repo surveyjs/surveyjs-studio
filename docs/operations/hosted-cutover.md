@@ -88,13 +88,16 @@ the environment) and never prints it.
 | `CUTOVER_REMOTE`           | The command prefix that reaches the server ([above](#who-runs-it-and-where)); empty runs the commands on this machine ([the fallback](#the-fallback-on-the-server)) |        |
 | `CUTOVER_SOURCE_ENV`       | The old stores' env file for `migrate-hosted --source`, as a path on the server (inside the container)                                                              |        |
 | `CUTOVER_TARGET_ENV`       | The new database's env file for `migrate-hosted --target`, as a path on the server                                                                                  |        |
+| `CUTOVER_SKIP_RESPONSES`   | Optional. The copy's [`--skip-responses`](hosted-migration.md#responses-left-behind) file, as a path on the server; set it when the copy was given one              |        |
 | `CUTOVER_API_TOKEN`        | The test account's Personal API token (`sjs_…`) on the new server                                                                                                   | yes    |
 | `CUTOVER_ACCESS_KEY`       | The test account's access key, as the migration copied it                                                                                                           | yes    |
 | `CUTOVER_PUBLIC_SURVEY_ID` | The id of the test account's published personal survey with public results on, copied by the migration                                                              |        |
 
-- Every name but `CUTOVER_REMOTE` is required.
+- Every name but `CUTOVER_REMOTE` and `CUTOVER_SKIP_RESPONSES` is required. When the copy left some surveys' responses
+  behind, `CUTOVER_SKIP_RESPONSES` must name the same file: `delta`, `reconcile` and `verify` refuse to run without
+  the list the copy recorded, and the script passes it to them (never to `status`).
 - The URLs must be `https:`; plain `http:` is accepted only for `localhost`, `127.0.0.1` and `[::1]`.
-- The two server paths use forward slashes and take only letters, digits and `_ . / : @ % + = , -`: no spaces, no
+- The server paths use forward slashes and take only letters, digits and `_ . / : @ % + = , -`: no spaces, no
   backslashes, no shell characters.
 - A missing or invalid setting is refused (exit 2) with its name, never its value.
 - The token and the access key are replaced with `***` (as typed and URL-encoded) in everything the script prints or
@@ -169,6 +172,9 @@ On the server, in this order:
 surveyjs-studio migrate-hosted delta --source <CUTOVER_SOURCE_ENV> --target <CUTOVER_TARGET_ENV>
 surveyjs-studio migrate-hosted reconcile --source <CUTOVER_SOURCE_ENV> --target <CUTOVER_TARGET_ENV>
 ```
+
+With `CUTOVER_SKIP_RESPONSES` set, both commands and step 4's `verify` also get
+`--skip-responses <CUTOVER_SKIP_RESPONSES>`.
 
 Before each, the script asks `migrate-hosted status` and waits while another migration command holds the target's run
 lock, checking every 15 seconds. Both must exit 0. They write to the new database only.

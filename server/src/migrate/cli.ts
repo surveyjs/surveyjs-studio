@@ -49,6 +49,7 @@ import { changeTimeCheck, MARKS_MARGIN_MS, type HighWaterMarks } from "./marks.j
 import { runPlan } from "./plan.js";
 import { runReconcile } from "./reconcile.js";
 import { selectSample, type SampleSet } from "./sample.js";
+import { parseSkipList } from "./skip.js";
 import { describeSource, sourceFingerprint, type SourceFingerprint } from "./source/fingerprint.js";
 import { openLegacySource, type LegacySource } from "./source/index.js";
 import { probeLegacySource, probeResultsAccount } from "./source/probe.js";
@@ -93,6 +94,12 @@ Options:
   --sample <share>      Only a share (0 to 1) of the accounts, chosen by a hash of the account id,
                         with their projects (plan, copy, verify, delta, reconcile)
   --include <file>      Accounts always in the sample: a file of account ids (one per line)
+  --skip-responses <file>
+                        copy, verify, delta, reconcile: surveys whose responses stay behind, a
+                        file of survey ids (one per line; blank lines and # comments skipped).
+                        Their responses, completion markers and deletion copies are neither
+                        read nor copied; the surveys, their history, layouts, views, files and
+                        events still move. Give the copy's file to every command after it
   --report <path>       Write the report (ids and counts) as JSON to this file
   --dump <dir>          copy, delta: also write every record, in full, as NDJSON in this folder
                         (full records: private data when the source is production)
@@ -114,8 +121,8 @@ Every command but wipe and status prints the source it opened (server, database 
 names) and first checks that every store it reads answers, and that the results account holds
 response tables and, of a remote source, is not the surveys account; it refuses (exit 2) a source
 that fails a check. copy records the source in the target; verify, delta and reconcile refuse
-(exit 2) another source, and a --sample or --include other than the copy's; delta and reconcile
-refuse a target whose copy has not finished. The report and the progress lines give each
+(exit 2) another source, and a --sample, --include or --skip-responses list other than the copy's;
+delta and reconcile refuse a target whose copy has not finished. The report and the progress lines give each
 phase's duration.
 
 copy, delta, reconcile, verify and wipe hold the target's run lock while they run: a second of
@@ -133,6 +140,7 @@ const OPTIONS = [
   "--target",
   "--sample",
   "--include",
+  "--skip-responses",
   "--report",
   "--dump",
   "--deep-sample",
@@ -148,6 +156,7 @@ export type ParsedArgs =
       target: string | null;
       sample: number | null;
       include: string | null;
+      skipResponses: string | null;
       report: string | null;
       dump: string | null;
       full: boolean;
@@ -187,6 +196,15 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   if (parsed.switches.has("--json") && command !== "status") {
     return { kind: "usage-error", message: "--json is for status only" };
   }
+  if (
+    parsed.values["--skip-responses"] !== undefined &&
+    !["copy", "verify", "delta", "reconcile"].includes(command)
+  ) {
+    return {
+      kind: "usage-error",
+      message: "--skip-responses is for copy, verify, delta and reconcile",
+    };
+  }
   const number = (flag: string, whole: boolean): number | null | "bad" => {
     const text = parsed.values[flag]?.trim();
     if (text === undefined) return null;
@@ -217,6 +235,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     target: value("--target"),
     sample,
     include: value("--include"),
+    skipResponses: value("--skip-responses"),
     report: value("--report"),
     dump: value("--dump"),
     full: parsed.switches.has("--full"),
@@ -567,6 +586,15 @@ async function runCommand(
       return usage(`Cannot read the include file: ${args.include}`);
     }
   }
+  /** The surveys whose responses stay behind (lower-case ids); undefined: none listed. */
+  let skipResponses: ReadonlySet<string> | undefined;
+  if (args.skipResponses !== null) {
+    try {
+      skipResponses = new Set(parseSkipList(readFileSync(args.skipResponses, "utf8")));
+    } catch {
+      return usage(`Cannot read the skip-responses file: ${args.skipResponses}`);
+    }
+  }
   let targetEnv: Record<string, string | undefined> | null = null;
   if (args.target !== null) {
     targetEnv = withEnvFile({}, args.target);
@@ -765,7 +793,13 @@ async function runCommand(
     if (args.dump !== null && (command === "copy" || command === "delta")) {
       dump = openDumpWriter(args.dump);
     }
-    const sampled = sample ? { sample } : {};
+    if (skipResponses) {
+      io.out(`Responses left behind: ${skipResponses.size} listed surveys.\n`);
+    }
+    const sampled = {
+      ...(sample && { sample }),
+      ...(skipResponses && { skipResponses }),
+    };
     const dumped = dump ? { dump } : {};
     const fingerprinted = fingerprint ? { fingerprint } : {};
 
