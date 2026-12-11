@@ -511,7 +511,7 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
   - `pnpm scale:check`: the survey list, a page of the results, the export and a save through the HTTP API, 95th percentile, against the targets of [ADR 0033](docs/adr/0033-hosted-target-stores.md#readiness-hosted-step-8-2026-11-25). It prints counts and times only.
 - **The new server's profile,** ready but not active: the settings in the deployment's example environment file, `docker/prod-like.sql.env` and `pnpm prod-like-sql:up` (the image on PostgreSQL and S3), and the `prod-like-sql` CI job.
 - **What waits for the new server,** with figures added (rounded, rule 6) to ADR 0033 when done:
-  - the scale run: `scale:generate` at production size, then `scale:check`, and index changes (migrations) until the targets hold; the targets for a filtered and sorted Table page and for the Summary's newest 25,000 responses wait for results on the server, after the migration ([After the migration](#after-the-migration));
+  - the scale run: `scale:generate` at production size, then `scale:check`, and index changes (migrations) until the targets hold. **Dropped 2026-12-11:** the largest survey's responses are not migrated, which leaves no survey near the size the run was for, and the test migration's load test met its thresholds on real data. The targets for a filtered and sorted Table page and for the Summary's newest 25,000 responses wait for results on the server, after the migration ([After the migration](#after-the-migration));
   - the production measurement: `pnpm inspect:legacy --stats` with the 20 newest history entries of each survey, run once on production, to size the database;
   - the backup and restore (H25), tested once into a scratch instance: a point-in-time restore of the database and a file from the bucket's old versions. The commands are in the private deployment notes; `docs/operations.md` has the outline.
 
@@ -694,6 +694,7 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
 
 - **The load test** (`load-tests/`, k6 scripts, run from an operator's machine and never in CI against a real server; [how to run it](docs/operations/load-test.md)): the scheduled job's `getSurvey` rate through the bridge, bursts of `post`, and Studio's survey list, results pages and export on the largest sampled survey, with the thresholds of Step 8's scale ADR. The results stay private; the PR states pass or fail.
 - **Fixes** found in the test migration, in this step's PR or follow-up PRs before the cutover. A fix that changes what is copied repeats the test migration.
+- **Surveys whose responses are not migrated** (2026-12-11, the largest survey; [open points](#open-points-this-plan-depends-on)): a migration-tool option that names them, honoured by `copy`, `delta`, `reconcile` and `verify`. The surveys themselves, their history and their files still move.
 - **The full pre-copy and the daily `delta`,** after the resize and while the old side runs: each `delta`'s time is recorded, and the last ones give the window estimate.
 - **`docs/operations/hosted-cutover-runbook.md`:**
   - announcements one to two weeks ahead, with templates for users and integrators. The integrator template says that access keys can no longer be viewed after the cutover. Both say the data moves to another provider, and the privacy statement is updated in the same release ([ADR 0033](docs/adr/0033-hosted-target-stores.md));
@@ -718,6 +719,23 @@ The checks on real traffic, the switch, and `LEGACY_KEY_REVOKE` a day after it a
 1. The test-migration report: `verify` green; the suites, the replay and `smoke` pass; the load test within its thresholds; after `wipe` the target is empty.
 2. The daily `delta` puts the window under the agreed limit.
 3. The SurveyJS team signs off the runbook and sets a date.
+
+**Where it stands (2026-12-11).** Pass or fail only; the figures are in the private results (rule 6).
+
+- Passed on the sample:
+  - `copy`, `verify --full`, then `delta`, `reconcile` and an incremental `verify` with no difference;
+  - the replay of real reads, limited to the sample, with no unexplained difference;
+  - `smoke`;
+  - Studio checked by hand, migrated account and new account;
+  - the load test within its thresholds;
+  - the restore drill: the database from its backups, a file from the nightly copy, and a lost server rebuilt from both.
+- The window estimate is under the agreed limit of 12 hours.
+- Not run against the test server: the compatibility, conformance and user-story suites. They need the fixture data
+  and the dev sign-in; the replay, `smoke` and the check by hand cover the same ground on real data.
+- Left:
+  - the option for surveys whose responses are not migrated;
+  - `wipe`, and the resize to production size;
+  - the runbook's open decisions and the date.
 
 **After this step: the cutover.** The SurveyJS team runs it from the runbook. Mode 1.3 is live when the post-cutover checks pass. Step 12 starts after the one-month checking period.
 
@@ -853,9 +871,10 @@ H18 and H24 are met as [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md)
   - the sign-in claim for licences and the account-deleted webhook outbox (Step 2, built in the site's repository);
   - logs and statistics (Step 1);
   - golden responses (Step 5);
-  - `demoapi.surveyjs.io` for the site's demos and housekeeping, live before the test migration (Step 11, [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md));
+  - `demoapi.surveyjs.io` for the site's demos and housekeeping, live before the test migration (Step 11, [ADR 0042](docs/adr/0042-one-switch-to-the-new-server.md)); designed 2026-11-30 in the site's repository;
+  - **callers of `api.surveyjs.io` during the window** (open, 2026-11-30): the old service stops at the window's start and the DNS switches at its end, so whatever still calls the site's paths on `api.surveyjs.io` in between fails. The site's scheduled jobs move to `demoapi.surveyjs.io` before the window; the demos outside the site that call `api.surveyjs.io` are not solved yet (move them to `demoapi.surveyjs.io` first, or accept the gap);
   - stopping the old service in the window, and the DNS change of `studio.surveyjs.io` and `api.surveyjs.io` at its end (the cutover);
-  - **the largest survey** (before Step 9): one customer's survey holds about two thirds of all responses. The SurveyJS team talks to its owner before the cutover: the move to another provider, and whether all of its responses must move. (The site's demo results, checked 2026-11-18, are not an issue);
+  - **the largest survey** (before Step 9): one customer's survey holds about two thirds of all responses. The SurveyJS team talks to its owner before the cutover: the move to another provider, and whether all of its responses must move. (The site's demo results, checked 2026-11-18, are not an issue). **Decided 2026-12-11: its responses are not migrated.** The migration tool gets an option for that (Step 11); still open: what the owner is told, and whether the survey keeps taking responses on the new server;
   - removing the access key from the manage account page (cutover);
   - no staging copy: the test migration on the new server replaces it (Step 11);
   - removing the legacy code after the cutover.
