@@ -1,3 +1,4 @@
+import { parseStoredJson } from "@surveyjs-studio/legacy-json";
 import { FILE_ID_PATTERN, surveyIdOfFile } from "../../domain/file-id.js";
 import type {
   FileKind,
@@ -97,12 +98,11 @@ export function surveyFromLegacy(
 /** The JSON object in `text`; empty text is `{}`; anything else throws with the survey id only. */
 function objectFromLegacy(surveyId: string, text: string, what: string): Record<string, unknown> {
   if (text.trim() === "") return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
+  const read = parseStoredJson(text);
+  if (read === undefined) {
     throw new UnmappableLegacyRowError({ surveyId: guid(surveyId) }, `${what} is not JSON`);
   }
+  const parsed = read.value;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new UnmappableLegacyRowError(
       { surveyId: guid(surveyId) },
@@ -226,17 +226,17 @@ export function fileRecordFromBlob(
 }
 
 /**
- * A stored response from a `post{postId}` row. A `result` that is not JSON, or not a JSON object,
- * cannot be represented: the mapping throws UnmappableLegacyRowError naming the row id.
+ * A stored response from a `post{postId}` row. A `result` the old reader could not read (strict or
+ * its lenient syntax), or not a JSON object, cannot be represented: the mapping throws
+ * UnmappableLegacyRowError naming the row id.
  */
 export function responseFromLegacy(entity: LegacyResultEntity): SurveyResponse {
   const id = guid(entity.id);
-  let data: unknown;
-  try {
-    data = JSON.parse(entity.result);
-  } catch {
+  const read = parseStoredJson(entity.result);
+  if (read === undefined) {
     throw new UnmappableLegacyRowError({ responseId: id }, "result is not JSON");
   }
+  const data = read.value;
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new UnmappableLegacyRowError({ responseId: id }, "result is not a JSON object");
   }
@@ -320,15 +320,11 @@ export function licenceExpiriesFromLegacy(rows: readonly LegacyLicenceRow[]): (D
  * The names of the questions a legacy `surveyresultpermissions` blob hides from public results: the
  * `name` of each element that is a plain object with a non-empty string `name` and `isPublic` exactly
  * `false`, first occurrence only, in array order. Anything else counts as public. Strips one leading
- * byte-order mark; null when the text is not a JSON array.
+ * byte-order mark and reads the text as the old service read it (strict JSON, else its reader's
+ * lenient syntax); null when the text is not a JSON array.
  */
 export function privateQuestionsFromLegacy(text: string): string[] | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch {
-    return null;
-  }
+  const value = parseStoredJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)?.value;
   if (!Array.isArray(value)) return null;
   const names: string[] = [];
   for (const element of value as unknown[]) {

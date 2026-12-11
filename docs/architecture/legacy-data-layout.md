@@ -209,6 +209,12 @@ Synthetic row:
 The editor saves with `PUT private/Surveys/changeJson` on every auto-save. **[C]**
 the site's editor script
 
+The text is not always strict JSON. Older editor versions saved `creator.text`, which writes property names without
+quotes (`{ pages: [ { name: "page1" } ] }`), and the old API stored any text it was given; it read definitions, history
+snapshots, themes, responses and layouts back with a lenient JSON reader (bare property names, single quotes, comments,
+trailing commas). Studio reads them the same way (the `legacy-json` package). Seen in the stored
+data by the test migration (2026-12-01).
+
 Synthetic content of `surveyjson/22222222-0000-4000-8000-000000000001`:
 
 ```json

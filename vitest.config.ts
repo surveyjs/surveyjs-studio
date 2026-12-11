@@ -39,6 +39,7 @@ export default defineConfig({
           hookTimeout: 60_000,
         },
       },
+      { test: { name: "legacy-json", include: ["legacy-json/src/**/*.test.ts"] } },
       "web",
       {
         test: {
