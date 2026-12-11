@@ -12,6 +12,11 @@ export type CutoverSettings = {
   /** Paths as the server-side command sees them. */
   sourceEnv: string;
   targetEnv: string;
+  /**
+   * Optional (`CUTOVER_SKIP_RESPONSES`): the copy's `--skip-responses` file, passed to delta,
+   * reconcile and verify, which refuse to run without the list the copy recorded.
+   */
+  skipResponses?: string;
   apiToken: string;
   accessKey: string;
   publicSurveyId: string;
@@ -77,12 +82,16 @@ export function loadSettings(file: string): CutoverSettings {
     else if (!httpsOrLoopback(value)) invalid.push(name);
     out[key] = value;
   }
+  const skipResponses = (values.CUTOVER_SKIP_RESPONSES ?? "").trim();
+  if (skipResponses !== "") out.skipResponses = skipResponses;
   for (const [key, name] of [
     ["sourceEnv", "CUTOVER_SOURCE_ENV"],
     ["targetEnv", "CUTOVER_TARGET_ENV"],
+    ["skipResponses", "CUTOVER_SKIP_RESPONSES"],
   ] as const) {
     // ssh re-joins its argv into one remote shell string, so such a path is refused outright.
-    if (out[key] !== "" && !/^[A-Za-z0-9_./:@%+=,-]+$/.test(out[key] ?? "")) invalid.push(name);
+    const path = out[key] ?? "";
+    if (path !== "" && !/^[A-Za-z0-9_./:@%+=,-]+$/.test(path)) invalid.push(name);
   }
   if (missing.length > 0 || invalid.length > 0) {
     const parts: string[] = [];

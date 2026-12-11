@@ -36,7 +36,7 @@ import { selectSample, type SampleSet } from "./sample.js";
 import type { LegacySource } from "./source/index.js";
 import type { ResultRow } from "./source/tables.js";
 import { Refused } from "./state.js";
-import { runVerify } from "./verify.js";
+import { runVerify, type VerifySourceReads } from "./verify.js";
 
 // Runs in the `providers-azurite` Vitest project, against the golden fixtures in the replica. The
 // tests change the target to make `verify` red and put every change back; what they write to the
@@ -1990,6 +1990,231 @@ describe("verify of a sample copy", () => {
         runReconcile(source, copied.target, { report: createReport(), full: false, sample }),
       ).rejects.toThrow(/holds a full copy/);
       expect(await copied.target.idsOf("surveys")).toEqual(whole);
+    } finally {
+      await source.close();
+      await into.close();
+    }
+  });
+});
+
+describe("a survey whose responses stay behind (--skip-responses)", () => {
+  const UNKNOWN = "22222222-0000-4000-8000-a0000000dead";
+  const skipResponses: ReadonlySet<string> = new Set([FEEDBACK, UNKNOWN]);
+
+  /** A source that fails any read of the feedback survey's response tables. */
+  const unread = (source: LegacySource): LegacySource => {
+    const refuse = (what: string): never => {
+      throw new Error(`the feedback survey's ${what} were read`);
+    };
+    const feedbackPost = (post: string) => post.toLowerCase() === FEEDBACK_POST;
+    return {
+      ...source,
+      responses: (post, since) =>
+        feedbackPost(post) ? refuse("responses") : source.responses(post, since),
+      response: (post, id) =>
+        feedbackPost(post) ? refuse("responses") : source.response(post, id),
+      markers: (survey, since) =>
+        survey.toLowerCase() === FEEDBACK ? refuse("markers") : source.markers(survey, since),
+      deletedCopies: (post, since) =>
+        feedbackPost(post) ? refuse("deletion copies") : source.deletedCopies(post, since),
+    };
+  };
+  /** The source provider's reads, failing a walk of the feedback survey's responses. */
+  const unreadProviders = (): VerifySourceReads => ({
+    ...legacy,
+    results: {
+      listResponsePage: (survey, options) => {
+        if (survey.id.toLowerCase() === FEEDBACK) {
+          throw new Error("the feedback survey's responses were walked");
+        }
+        return legacy.results.listResponsePage(survey, options);
+      },
+    },
+  });
+
+  type SurveyTable =
+    | "survey_responses"
+    | "completion_markers"
+    | "deleted_responses"
+    | "survey_history"
+    | "survey_layouts"
+    | "survey_events"
+    | "saved_views"
+    | "files";
+  const rowsOf = async (into: Target, table: SurveyTable, surveyId: string) =>
+    (
+      await into.database.db
+        .selectFrom(table)
+        .select("survey_id")
+        .where("survey_id", "=", surveyId)
+        .execute()
+    ).length;
+
+  async function verifySkipping(into: Target, full: boolean) {
+    const report = createReport();
+    const source = openReplicaSource(fixtures);
+    // As the tests above: the providers share the target's database, which `into` closes.
+    const providers = targetProviders(into);
+    try {
+      const { ok } = await runVerify(unread(source), unreadProviders(), providers, into.target, {
+        full,
+        deepSample: fixtures.surveys.length,
+        skipResponses,
+        report,
+      });
+      return { ok, json: JSON.parse(JSON.stringify(report.toJSON())) as VerifyJson };
+    } finally {
+      await source.close();
+    }
+  }
+
+  it("copy, delta, reconcile and verify never read its responses, and the target holds none of them", async () => {
+    const into = await newTarget();
+    const source = openReplicaSource(fixtures);
+    try {
+      const report = createReport();
+      await runCopy(unread(source), into.target, { report, skipResponses, marginMs: 0 });
+      expect(await into.target.state.get("skip-responses")).toEqual([FEEDBACK, UNKNOWN].sort());
+      for (const table of [
+        "survey_responses",
+        "completion_markers",
+        "deleted_responses",
+      ] as const) {
+        expect(await rowsOf(into, table, FEEDBACK), table).toBe(0);
+        // The full copy holds some, so the line above shows something.
+        expect(await rowsOf(copied, table, FEEDBACK), table).toBeGreaterThan(0);
+      }
+      // The other surveys' responses still move.
+      expect(await rowsOf(into, "survey_responses", CAMPAIGN)).toBe(
+        await rowsOf(copied, "survey_responses", CAMPAIGN),
+      );
+      expect(await rowsOf(into, "survey_responses", CAMPAIGN)).toBeGreaterThan(0);
+      // The survey itself, its history, layouts, events, views and files still move.
+      expect(await into.target.idsOf("surveys")).toContain(FEEDBACK);
+      for (const table of [
+        "survey_history",
+        "survey_layouts",
+        "survey_events",
+        "saved_views",
+        "files",
+      ] as const) {
+        const held = await rowsOf(into, table, FEEDBACK);
+        expect(held, table).toBeGreaterThan(0);
+        expect(held, table).toBe(await rowsOf(copied, table, FEEDBACK));
+      }
+      // One note per listed survey, and one for the id that is no survey.
+      const notes = (report.toJSON() as VerifyJson).notes;
+      expect(notes.filter((n) => n.kind === "responses_skipped")).toEqual([
+        { kind: "responses_skipped", ids: { surveyId: FEEDBACK } },
+      ]);
+      expect(notes.filter((n) => n.kind === "skip_responses_unknown")).toEqual([
+        { kind: "skip_responses_unknown", ids: { surveyId: UNKNOWN } },
+      ]);
+
+      // Full verify: green, nothing pending, its responses not compared but held at none.
+      const full = await verifySkipping(into, true);
+      expect(full.json.differences).toEqual([]);
+      expect(ofSurvey(full.json.pending, FEEDBACK)).toEqual([]);
+      expect(full.ok).toBe(true);
+      expect(full.json.checks.skipped_responses?.compared).toBe(1);
+      expect(full.json.notes).toContainEqual({
+        kind: "responses_skipped",
+        ids: { surveyId: FEEDBACK },
+      });
+      expect(full.json.notes).toContainEqual({
+        kind: "skip_responses_unknown",
+        ids: { surveyId: UNKNOWN },
+      });
+
+      // delta and reconcile (--full counts every survey's responses) leave it alone.
+      await runDelta(unread(source), into.target, { report: createReport(), skipResponses });
+      await runReconcile(unread(source), into.target, {
+        report: createReport(),
+        full: true,
+        skipResponses,
+      });
+      for (const table of [
+        "survey_responses",
+        "completion_markers",
+        "deleted_responses",
+      ] as const) {
+        expect(await rowsOf(into, table, FEEDBACK), table).toBe(0);
+      }
+      const incremental = await verifySkipping(into, false);
+      expect(incremental.json.differences).toEqual([]);
+      expect(ofSurvey(incremental.json.pending, FEEDBACK)).toEqual([]);
+      expect(incremental.ok).toBe(true);
+    } finally {
+      await source.close();
+      await into.close();
+    }
+  });
+
+  it("is red when the target holds a response of a listed survey", async () => {
+    const into = await newTarget();
+    const source = openReplicaSource(fixtures);
+    try {
+      await runCopy(source, into.target, { report: createReport(), skipResponses });
+      const [row] = await copied.database.db
+        .selectFrom("survey_responses")
+        .selectAll()
+        .where("survey_id", "=", FEEDBACK)
+        .limit(1)
+        .execute();
+      // As read: SQLite gives the flag and the data back as stored.
+      await into.database.db
+        .insertInto("survey_responses")
+        .values(row as never)
+        .execute();
+      const { ok, json } = await verifySkipping(into, true);
+      expect(ok).toBe(false);
+      expect(findings(json.differences, "skipped_responses")).toEqual([
+        {
+          check: "skipped_responses",
+          ids: { surveyId: FEEDBACK },
+          counts: { responses: 1, markers: 0, deleted: 0 },
+        },
+      ]);
+    } finally {
+      await source.close();
+      await into.close();
+    }
+  });
+
+  it("copy, delta, reconcile and verify refuse another list, or none, before they change anything", async () => {
+    const into = await newTarget();
+    const source = openReplicaSource(fixtures);
+    try {
+      await runCopy(source, into.target, { report: createReport(), skipResponses });
+      const before = await into.target.idsOf("surveys");
+      const other = new Set([CAMPAIGN]);
+      const providers = targetProviders(into);
+      for (const list of [undefined, other]) {
+        const given = list ? { skipResponses: list } : {};
+        await expect(
+          runCopy(source, into.target, { report: createReport(), ...given }),
+        ).rejects.toThrow(/wipe/);
+        await expect(
+          runDelta(source, into.target, { report: createReport(), ...given }),
+        ).rejects.toThrow(Refused);
+        await expect(
+          runReconcile(source, into.target, { report: createReport(), full: false, ...given }),
+        ).rejects.toThrow(Refused);
+        await expect(
+          runVerify(source, legacy, providers, into.target, {
+            full: true,
+            deepSample: 0,
+            report: createReport(),
+            ...given,
+          }),
+        ).rejects.toThrow(Refused);
+      }
+      expect(await into.target.idsOf("surveys")).toEqual(before);
+      expect(await into.target.state.get("skip-responses")).toEqual([FEEDBACK, UNKNOWN].sort());
+      // On the full copy, which took every survey's responses, a list is refused too.
+      await expect(
+        runDelta(source, copied.target, { report: createReport(), skipResponses }),
+      ).rejects.toThrow(/took every survey's responses/);
     } finally {
       await source.close();
       await into.close();

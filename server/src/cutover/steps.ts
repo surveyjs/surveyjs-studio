@@ -387,6 +387,8 @@ export async function runCutover(
     settings.sourceEnv,
     "--target",
     settings.targetEnv,
+    // The copy's list: delta, reconcile and verify refuse to run without it.
+    ...(settings.skipResponses !== undefined ? ["--skip-responses", settings.skipResponses] : []),
     ...extra,
   ];
 

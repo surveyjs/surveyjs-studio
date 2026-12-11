@@ -41,6 +41,7 @@ import { mapSurvey } from "./map/surveys.js";
 import { markOf, takeMarks } from "./marks.js";
 import { collectNamed } from "./named.js";
 import type { SampleSet } from "./sample.js";
+import { requireSameSkip } from "./skip.js";
 import type { LegacySource } from "./source/index.js";
 import type { SourceFingerprint } from "./source/fingerprint.js";
 import type { ResultRow } from "./source/tables.js";
@@ -49,6 +50,11 @@ import type { MigrationTarget } from "./target.js";
 
 export interface ReconcileOptions {
   sample?: SampleSet;
+  /**
+   * `--skip-responses`: the copy's list; these surveys' response tables are never read, and
+   * nothing of their responses is deleted.
+   */
+  skipResponses?: ReadonlySet<string>;
   /** `--full`: every survey's responses counted (never inside the window). */
   full: boolean;
   report: Report;
@@ -78,7 +84,7 @@ export async function runReconcile(
   target: MigrationTarget,
   options: ReconcileOptions,
 ): Promise<void> {
-  const { report, sample } = options;
+  const { report, sample, skipResponses } = options;
   const now = options.now ?? (() => new Date());
   const at = () => now().toISOString();
   const progress = options.progress ?? (() => undefined);
@@ -91,6 +97,7 @@ export async function runReconcile(
 
   await requireCompleteCopy(state);
   await requireSameSample(state, sample);
+  await requireSameSkip(state, skipResponses);
   await guardSource(state, options.fingerprint, at(), progress);
   const marks = await storedMarks(target);
   const since = (await state.get<ReconcileState>(RECONCILE))?.since ?? marks;
@@ -199,7 +206,12 @@ export async function runReconcile(
   phase("projects");
 
   // ---- Surveys mapped again: owner, layouts or permissions changed by a deletion ----
-  const copier = createSurveyCopier(source, target, { ctx, batchSize: BATCH, now });
+  const copier = createSurveyCopier(source, target, {
+    ctx,
+    batchSize: BATCH,
+    now,
+    ...(skipResponses && { skipResponses }),
+  });
   for (const row of remap) {
     const surveyId = row.id.toLowerCase();
     const checkpoint = await state.get<SurveyCheckpoint>(`${CHECKPOINT}${surveyId}`);
@@ -275,7 +287,9 @@ export async function runReconcile(
   /** Responses a deletion copy names that the source holds again and the target lacks. */
   const copyAgain = new Map<string, ResultRow[]>();
 
-  await inParallel(migrated, options.concurrency ?? CONCURRENCY, async (surveyId) => {
+  // A survey whose responses stay behind holds none to compare: its tables are not read.
+  const withResponses = migrated.filter((surveyId) => skipResponses?.has(surveyId) !== true);
+  await inParallel(withResponses, options.concurrency ?? CONCURRENCY, async (surveyId) => {
     const postId = expected.get(surveyId)!;
     // Deleted since the last reconcile, by their copies (ids as stored).
     const copies = new Set<string>();

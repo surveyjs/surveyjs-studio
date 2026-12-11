@@ -29,6 +29,7 @@ import type {
   ViewRec,
 } from "./records.js";
 import { sampleMismatch, storedSampleOf, type SampleSet, type StoredSample } from "./sample.js";
+import { noteUnknownSkips, SKIP_RESPONSES, skipMismatch } from "./skip.js";
 import type { LegacySource } from "./source/index.js";
 import type { SourceFingerprint } from "./source/fingerprint.js";
 import type { ResultRow } from "./source/tables.js";
@@ -38,6 +39,11 @@ import type { MigrationTarget } from "./target.js";
 export interface CopyOptions {
   /** Only these accounts' closure (`--sample`, `--include`); default everything. */
   sample?: SampleSet;
+  /**
+   * `--skip-responses`: surveys (lower-case ids) whose responses, completion markers and deletion
+   * copies are neither read nor written; the rest of each survey moves.
+   */
+  skipResponses?: ReadonlySet<string>;
   report: Report;
   /** Every record written, as NDJSON (`--dump`). */
   dump?: DumpWriter;
@@ -280,6 +286,8 @@ export function createSurveyCopier(
      * checkpoint (a resumed run never copies a checkpointed survey's history again).
      */
     nameAuthors?: (authors: readonly string[]) => Promise<void>;
+    /** `--skip-responses`: `rows` and `responses` neither read nor write these surveys'. */
+    skipResponses?: ReadonlySet<string>;
   },
 ): SurveyCopier {
   const { ctx, batchSize: size } = options;
@@ -293,6 +301,13 @@ export function createSurveyCopier(
    */
   const linked = new Map<string, Promise<void>>();
   let responseBatches = 0;
+  /** A survey whose responses stay behind: what `rows` and `responses` return for it. */
+  const leftBehind = (surveyId: string) => options.skipResponses?.has(surveyId) === true;
+  const noRows = () => ({
+    answerNames: new Set<string>(),
+    links: [] as Link[],
+    privateQuestions: null as string[] | null,
+  });
 
   const texts = async (surveyId: string): Promise<SurveyTexts> => {
     const [definition, permissions, columns] = await Promise.all([
@@ -363,6 +378,7 @@ export function createSurveyCopier(
     entities: AsyncIterable<ResultRow> | Iterable<ResultRow>,
     guard?: PrivacyGuard,
   ) {
+    if (leftBehind(surveyId)) return noRows();
     // Responses in batches; their keys are answer names the privacy rule must cover too.
     const answerNames = new Set<string>();
     /** The legacy files the responses link, each once. */
@@ -422,6 +438,8 @@ export function createSurveyCopier(
   }
 
   async function rows(surveyId: string, postId: string, since?: Date, guard?: PrivacyGuard) {
+    // Not even read: the source's tables of such a survey can be very large.
+    if (leftBehind(surveyId)) return noRows();
     const copied = await responses(surveyId, source.responses(postId, since), guard);
 
     const markers = batcher<MarkerRec>(size, async (batch) => {
@@ -549,6 +567,7 @@ export function createSurveyCopier(
       await linkedFiles(surveyId, [...written.links, ...copied.links]);
       await options.nameAuthors?.(written.authors);
       await checkpoint(surveyId, copied.answerNames);
+      if (leftBehind(surveyId)) report.note("responses_skipped", { surveyId });
       return true;
     },
     documents,
@@ -578,14 +597,19 @@ export function createSurveyCopier(
  * null sample). Another copy would rewrite the stored sample, and a later `reconcile --sample`
  * would then delete everything outside it. A copy records its sample before its first write of
  * any kind, so a target holds (part of) a copy exactly when the record is there, the stored null
- * of a full copy included. Only `wipe` starts the target afresh.
+ * of a full copy included. Only `wipe` starts the target afresh. The same for the list of
+ * surveys whose responses stay behind: another list would leave the responses of a survey copied
+ * earlier in place, or never copy those of one it no longer names.
  */
 async function requireCopyFits(
   state: MigrationState,
   sample: SampleSet | undefined,
+  skip: ReadonlySet<string> | undefined,
 ): Promise<boolean> {
   if (!(await state.keys(SAMPLE)).includes(SAMPLE)) return false;
-  const why = sampleMismatch(await state.get<StoredSample>(SAMPLE), sample);
+  const why =
+    sampleMismatch(await state.get<StoredSample>(SAMPLE), sample) ??
+    skipMismatch(await state.get<string[]>(SKIP_RESPONSES), skip);
   if (why !== null) throw new Refused(`${why}, or wipe the target to copy something else`);
   return true;
 }
@@ -595,18 +619,21 @@ export async function runCopy(
   target: MigrationTarget,
   options: CopyOptions,
 ): Promise<void> {
-  const { report, sample, dump } = options;
+  const { report, sample, dump, skipResponses } = options;
   const now = options.now ?? (() => new Date());
   const at = () => now().toISOString();
   const size = options.batchSize ?? BATCH;
   const progress = options.progress ?? (() => undefined);
   const phase = phaseTimer(report, progress);
   const { state } = target;
-  const held = await requireCopyFits(state, sample);
+  const held = await requireCopyFits(state, sample, skipResponses);
   // Another source's copy is refused too; a new copy records its source with its sample.
   await guardSource(state, options.fingerprint, at(), held ? progress : undefined);
   // What this copy covers, for the commands after it (the sample, or null for everything): the
   // first write, so a run stopped anywhere leaves a target only the same sample may copy into.
+  // The list of surveys whose responses stay behind goes first: the sample's record is what
+  // marks the target as holding a copy.
+  await state.set(SKIP_RESPONSES, [...(skipResponses ?? [])].sort(), at());
   await state.set(SAMPLE, storedSampleOf(sample), at());
   const write = dumper(dump);
 
@@ -685,12 +712,16 @@ export async function runCopy(
     now,
     ...(options.failAfter !== undefined && { failAfter: options.failAfter }),
     nameAuthors,
+    ...(skipResponses && { skipResponses }),
   });
   const copied = new Set<string>();
+  /** The listed surveys the source holds (the others are noted). */
+  const listed = new Set<string>();
   let done = 0;
   async function* wantedRows() {
     for await (const row of source.surveys()) {
       const surveyId = row.id.toLowerCase();
+      if (skipResponses?.has(surveyId)) listed.add(surveyId);
       if (!wanted(surveyId)) continue;
       if (!toCopy(surveyId)) {
         copied.add(surveyId);
@@ -705,6 +736,7 @@ export async function runCopy(
     done += 1;
     if (done % PROGRESS_EVERY === 0) progress(`surveys: ${done}`);
   });
+  noteUnknownSkips(report, skipResponses, listed);
   phase("surveys", `surveys: ${done} copied, ${earlier()} from earlier runs`);
 
   // ---- Events, users' views, the app's own files ----

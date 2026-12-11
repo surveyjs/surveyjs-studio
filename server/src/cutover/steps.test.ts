@@ -89,6 +89,8 @@ type Options = {
   interruptAfter?: CommandKey;
   /** Ctrl+C during the n-th sleep (1-based). */
   interruptOnSleep?: number;
+  /** Settings other than the defaults above. */
+  settings?: Partial<CutoverSettings>;
 };
 
 function harness(options: Options) {
@@ -162,7 +164,11 @@ function harness(options: Options) {
     interrupted: () => interrupted,
   };
   return {
-    run: () => runCutover({ settings, record, resume: options.resume ?? false }, deps),
+    run: () =>
+      runCutover(
+        { settings: { ...settings, ...options.settings }, record, resume: options.resume ?? false },
+        deps,
+      ),
     get out() {
       return out;
     },
@@ -356,6 +362,26 @@ describe("runCutover", () => {
     ]);
     const reconcile = h.calls.findIndex((c) => c.key === "reconcile");
     expect(reconcile).toBeGreaterThan(h.calls.indexOf(delta!));
+  });
+
+  it("passes the skip-responses file to delta, reconcile and verify, never to status", async () => {
+    const skipResponses = "/srv/skip-responses.txt";
+    const h = harness({ answers: ["y", "y", "y", "y", "y", "go"], settings: { skipResponses } });
+    expect(await h.run()).toBe(0);
+    for (const key of ["delta", "reconcile", "verify"] as const) {
+      const call = h.calls.find((c) => c.key === key);
+      expect(call, key).toBeDefined();
+      const at = call!.args.indexOf("--skip-responses");
+      expect(at, key).toBeGreaterThan(1);
+      expect(call!.args[at + 1], key).toBe(skipResponses);
+    }
+    const statuses = h.calls.filter((c) => c.key === "migrate-hosted status");
+    expect(statuses.length).toBeGreaterThan(0);
+    for (const call of statuses) expect(call.args).not.toContain("--skip-responses");
+    // Without the setting, no command gets the flag.
+    const plain = harness({ answers: ["y", "y", "y", "y", "y", "go"] });
+    expect(await plain.run()).toBe(0);
+    for (const call of plain.calls) expect(call.args).not.toContain("--skip-responses");
   });
 
   it("a failed verify offers retry or no-go and records no-go", async () => {

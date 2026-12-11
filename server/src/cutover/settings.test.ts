@@ -102,6 +102,25 @@ describe("loadSettings", () => {
     }
   });
 
+  it("reads the optional skip-responses path, absent when unset or empty", () => {
+    expect(
+      loadSettings(write({ ...complete, CUTOVER_SKIP_RESPONSES: " /srv/skip-responses.txt " }))
+        .skipResponses,
+    ).toBe("/srv/skip-responses.txt");
+    expect(loadSettings(write(complete))).not.toHaveProperty("skipResponses");
+    expect(loadSettings(write({ ...complete, CUTOVER_SKIP_RESPONSES: "" }))).not.toHaveProperty(
+      "skipResponses",
+    );
+  });
+
+  it("refuses whitespace and shell characters in the skip-responses path", () => {
+    for (const bad of ["/srv/a b.txt", "/srv/a;rm.txt", "$(x)", "a|b"]) {
+      expect(() => loadSettings(write({ ...complete, CUTOVER_SKIP_RESPONSES: bad }))).toThrow(
+        "CUTOVER_SKIP_RESPONSES",
+      );
+    }
+  });
+
   it("names the file when it cannot be read", () => {
     expect(() => loadSettings(join(dir, "missing.env"))).toThrow(SettingsError);
   });
