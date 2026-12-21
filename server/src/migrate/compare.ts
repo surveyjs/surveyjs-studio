@@ -15,9 +15,9 @@ import type {
 import { createReport } from "./map/report.js";
 import { mapHistory } from "./map/results.js";
 import { storedText, withoutNul } from "./map/text.js";
+import type { HistoryRec, KeyRec, MemberRec, PersonRec } from "./records.js";
 
 export { storedText };
-import type { HistoryRec, KeyRec, MemberRec, PersonRec } from "./records.js";
 
 /** JSON with every object's keys sorted, at any depth (array order kept). */
 export function canonicalJson(value: unknown): string {
