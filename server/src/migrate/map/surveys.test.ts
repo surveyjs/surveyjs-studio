@@ -255,6 +255,15 @@ describe("mapSurvey, ownership", () => {
 });
 
 describe("mapSurvey, text", () => {
+  it("replaces a NUL in the survey's name by U+FFFD, reported by the survey", () => {
+    const report = createReport();
+    const rec = mapSurvey(row({ name: "S\u0000" }), "{}", null, null, ctx(report));
+    expect(rec?.record.name).toBe("S\uFFFD");
+    expect(report.toJSON()).toMatchObject({
+      notes: [{ kind: "nul_replaced", ids: { surveyId: low(SURVEY) } }],
+    });
+  });
+
   it("strips a BOM from the theme, replaces NUL, and reads a bad theme as empty (reported)", () => {
     const report = createReport();
     const rec = mapSurvey(

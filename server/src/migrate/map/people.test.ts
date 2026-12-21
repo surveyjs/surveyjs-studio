@@ -105,4 +105,18 @@ describe("mapPeople", () => {
     ]);
     expect(keys[0]!.keyHash).toBe(hashCredential("ABCDEF12-34", "legacy-key"));
   });
+
+  it("replaces a NUL in the email and the display name by U+FFFD, reported by the person", () => {
+    const rows = [row(1, "a\u0000@x.io", { displayname: "N\u0000me" })];
+    const report = createReport();
+    expect(mapPeople(rows, all(rows), run, report).people).toMatchObject([
+      { email: "a\uFFFD@x.io", displayName: "N\uFFFDme" },
+    ]);
+    expect(report.toJSON()).toMatchObject({
+      notes: [
+        { kind: "nul_replaced", ids: { userId: id(1).toLowerCase() } },
+        { kind: "nul_replaced", ids: { userId: id(1).toLowerCase() } },
+      ],
+    });
+  });
 });

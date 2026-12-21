@@ -8,7 +8,7 @@ import { historyOrder } from "../../providers/ordering.js";
 import type { DeletedRec, HistoryRec, MarkerRec, ResponseRec } from "../records.js";
 import type { DeletionCopy, ResultRow } from "../source/tables.js";
 import type { Report } from "./report.js";
-import { objectOf, withoutBom, withoutNul } from "./text.js";
+import { objectOf, textWithoutNul, withoutBom, withoutNul } from "./text.js";
 
 /** History entries kept per survey: the newest by (at desc, id desc). */
 export const HISTORY_KEEP = 20;
@@ -109,7 +109,9 @@ export function mapMarker(
   if (flag !== undefined && flag !== null && typeof flag !== "boolean") {
     report.note("marker_partial_not_boolean", { surveyId: id });
   }
-  return { surveyId: id, clientId: marker.clientId, partial: flag === true };
+  // By the survey only, as above; the response's own client id is replaced the same way.
+  const clientId = textWithoutNul(marker.clientId, { surveyId: id }, report);
+  return { surveyId: id, clientId, partial: flag === true };
 }
 
 /**

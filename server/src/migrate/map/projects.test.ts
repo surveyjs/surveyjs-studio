@@ -109,6 +109,19 @@ describe("mapProject", () => {
     expect(report.counts()).toEqual({ member_role_unknown: 2, "skipped:project": 1 });
   });
 
+  it("replaces a NUL in the name by U+FFFD, reported by the project (PostgreSQL text holds none)", () => {
+    const report = createReport();
+    const result = mapProject(
+      { ...org, name: "Te\u0000am\u0000" },
+      [member(P, U1, "admin")],
+      report,
+    );
+    expect(result?.project.name).toBe("Te\uFFFDam\uFFFD");
+    expect(report.toJSON()).toMatchObject({
+      notes: [{ kind: "nul_replaced", ids: { projectId: P.toLowerCase() } }],
+    });
+  });
+
   it("skips a project whose id is not a GUID, and rows whose user is not", () => {
     const report = createReport();
     expect(mapProject({ ...org, id: "x" }, [member(P, U1, "user")], report)).toBeNull();

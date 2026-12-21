@@ -10,6 +10,7 @@ import type {
 } from "../../providers/azure-legacy/rows.js";
 import type { MemberRec, ProjectRec } from "../records.js";
 import type { Report } from "./report.js";
+import { textWithoutNul } from "./text.js";
 
 const EPOCH = new Date(0);
 
@@ -81,7 +82,7 @@ export function mapProject(
   return {
     project: {
       id: legacy.id,
-      name: legacy.name,
+      name: textWithoutNul(legacy.name, { projectId }, report),
       creatorId: legacy.ownerId,
       createdAt: legacy.createdAt,
     },

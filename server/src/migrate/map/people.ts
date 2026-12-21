@@ -3,6 +3,10 @@ import { isGuid } from "../../providers/azure-legacy/mapping.js";
 import type { LegacyUserRow } from "../../providers/azure-legacy/rows.js";
 import type { KeyRec, PersonRec } from "../records.js";
 import type { Report } from "./report.js";
+import { storedText, textWithoutNul } from "./text.js";
+
+/** The email as compared and stored: trimmed, lower-case, U+0000 as U+FFFD. */
+const emailOf = (email: string | null): string => storedText((email ?? "").trim().toLowerCase());
 
 /**
  * The profiles to pre-create (ADR 0043 point 6) for the people the copied data names (`named`,
@@ -25,7 +29,7 @@ export function mapPeople(
       report.skip("person", { userId: id }, "the id is not a GUID");
       continue;
     }
-    const email = (row.email ?? "").trim().toLowerCase();
+    const email = emailOf(row.email);
     if (email === "" || email.endsWith("@invalid")) {
       report.note("person_without_email", { userId: id });
       continue;
@@ -35,7 +39,7 @@ export function mapPeople(
 
   const byEmail = new Map<string, number>();
   for (const row of rows) {
-    const email = (row.email ?? "").trim().toLowerCase();
+    const email = emailOf(row.email);
     if (email !== "") byEmail.set(email, (byEmail.get(email) ?? 0) + 1);
   }
 
@@ -46,10 +50,12 @@ export function mapPeople(
       report.note("person_email_conflict", { userId: id });
       continue;
     }
+    const ids = { userId: id };
+    if (row.email !== null && row.email.includes("\u0000")) report.note("nul_replaced", ids);
     people.push({
       id,
       email,
-      displayName: row.displayname?.trim() ? row.displayname : email,
+      displayName: row.displayname?.trim() ? textWithoutNul(row.displayname, ids, report) : email,
       siteBlocked: row.blocked === 1,
       createdAt: runStart,
     });

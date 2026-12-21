@@ -1,8 +1,23 @@
 import { isGuid } from "../../providers/azure-legacy/mapping.js";
-import type { ViewRec } from "../records.js";
+import type { LayoutKind } from "../../domain/types.js";
+import type { LayoutRec, ViewRec } from "../records.js";
 import type { Report } from "./report.js";
 import { viewStateOf } from "../../domain/view-state.js";
-import { withoutBom, withoutNul } from "./text.js";
+import { textWithoutNul, withoutBom, withoutNul } from "./text.js";
+
+/**
+ * A survey's shared results layout: the text as given (the app reads it as it was stored), a
+ * U+0000 in it replaced by U+FFFD, as everywhere else the copy writes text.
+ */
+export function mapLayout(
+  surveyId: string,
+  kind: LayoutKind,
+  text: string,
+  report: Report,
+): LayoutRec {
+  const id = surveyId.toLowerCase();
+  return { surveyId: id, kind, text: textWithoutNul(text, { surveyId: id, kind }, report) };
+}
 
 /**
  * A user's saved results layout from its blob `{surveyId}/{userId}/{view}`. A zero-byte blob is a

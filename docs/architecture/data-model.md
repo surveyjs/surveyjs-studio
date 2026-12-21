@@ -24,7 +24,8 @@ Two consequences of `jsonb`:
   (the Creator builds its model from the JSON), but the text read back can differ from the text written. That is why a
   document's **version token is stored** (`definition_version`, `theme_version`: the SHA-256 of the JSON text
   written, as in the memory provider) and never computed from what is read back.
-- **`\u0000` is refused** inside a JSON string. The legacy data is checked for it in the hosted migration mapping.
+- **`\u0000` is refused** inside a JSON string, and PostgreSQL text holds no U+0000. The hosted migration mapping
+  replaces it with U+FFFD in JSON and in the plain texts it copies.
 
 Ids are kept as the domain gives them: survey, Post, Result, response, history entry, project and user ids are GUIDs;
 file ids are 64 lower-case hex digits ([ADR 0013](../adr/0013-editor-uploads-and-files.md)).

@@ -38,6 +38,7 @@ import { mapPeople } from "./map/people.js";
 import { createReport, phaseTimer, type Report } from "./map/report.js";
 import { mapResponse } from "./map/results.js";
 import { mapSurvey } from "./map/surveys.js";
+import { storedText } from "./map/text.js";
 import { markOf, takeMarks } from "./marks.js";
 import { collectNamed } from "./named.js";
 import type { SampleSet } from "./sample.js";
@@ -323,7 +324,8 @@ export async function runReconcile(
     // The old app deletes a response's completion marker with it, leaving no change time.
     if (options.full || allDeleted || anyCopy) {
       const clients = new Set<string>();
-      for await (const marker of source.markers(surveyId)) clients.add(marker.clientId);
+      // As the copy stores them (U+0000 as U+FFFD), so a replaced id is no stale marker.
+      for await (const marker of source.markers(surveyId)) clients.add(storedText(marker.clientId));
       const stale = (await target.keysOf("completion_markers", surveyId)).filter(
         (clientId) => !clients.has(clientId),
       );

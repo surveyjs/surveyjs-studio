@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createReport } from "./report.js";
-import { mapView } from "./views.js";
+import { mapLayout, mapView } from "./views.js";
 
 const S = "0A1B2C3D-0000-4000-8000-00000000000A";
 const U = "0A1B2C3D-0000-4000-8000-00000000000B";
@@ -43,5 +43,21 @@ describe("mapView", () => {
     expect(mapView("x/y/table", "{}", at, report)).toBeNull();
     expect(mapView(`${S}/${U}/other`, "{}", at, report)).toBeNull();
     expect(report.counts()).toEqual({ "skipped:view": 2 });
+  });
+});
+
+describe("mapLayout", () => {
+  it("keeps a survey's shared layout as given, a NUL replaced by U+FFFD and reported by survey and kind", () => {
+    const report = createReport();
+    expect(mapLayout(S, "columns", '{"a":1}', report)).toEqual({
+      surveyId: S.toLowerCase(),
+      kind: "columns",
+      text: '{"a":1}',
+    });
+    expect(report.counts()).toEqual({});
+    expect(mapLayout(S, "columns", '{"a":"x\u0000"}', report).text).toBe('{"a":"x\uFFFD"}');
+    expect(report.toJSON()).toMatchObject({
+      notes: [{ kind: "nul_replaced", ids: { surveyId: S.toLowerCase(), kind: "columns" } }],
+    });
   });
 });
