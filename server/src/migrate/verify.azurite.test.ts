@@ -445,6 +445,121 @@ describe("verify against a copy of the local replica", () => {
     }
   });
 
+  it("copies a NUL in a project's, a survey's and a person's names and in a layout as U+FFFD, and is green", async () => {
+    // PostgreSQL text holds no U+0000; both dialects store U+FFFD, as inside JSON.
+    const userId = "11111111-0000-4000-8000-a0000000d001";
+    const projectId = "55555555-0000-4000-8000-a0000000d001";
+    const surveyId = "22222222-0000-4000-8000-a0000000d001";
+    const layouts = blobs.getContainerClient("surveyresultsummarystate");
+    const pool = await new sql.ConnectionPool(config.sqlConnectionString).connect();
+    const at = new Date(Date.now() - 60_000);
+    const into = await newTarget();
+    try {
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, userId)
+        .input("name", sql.NVarChar, "Nul\u0000Person")
+        .input("at", sql.DateTime, at)
+        .query(
+          "INSERT INTO Users (id, email, displayname, [timestamp]) " +
+            "VALUES (@id, 'nul-person@example.com', @name, @at)",
+        );
+      await pool
+        .request()
+        .input("project", sql.UniqueIdentifier, projectId)
+        .input("user", sql.UniqueIdentifier, userId)
+        .input("name", sql.NVarChar, "Nul\u0000Team")
+        .input("at", sql.DateTime, at)
+        .query(
+          "INSERT INTO Organizations (id, name, type, happendat, [timestamp]) " +
+            "VALUES (@project, @name, 'ORGANIZATION_CREATE', @at, @at); " +
+            "INSERT INTO OrganizationUsers (id, organizationid, userid, role, type, happendat, [timestamp]) " +
+            "VALUES (@project, @project, @user, 'admin', 'ORGANIZATION_CREATE', @at, @at)",
+        );
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, surveyId)
+        .input("user", sql.UniqueIdentifier, userId)
+        .input("name", sql.NVarChar, "Nul\u0000Survey")
+        .input("post", sql.UniqueIdentifier, "33333333-0000-4000-8000-a0000000d001")
+        .input("result", sql.UniqueIdentifier, "44444444-0000-4000-8000-a0000000d001")
+        .input("at", sql.DateTime, at)
+        .query(
+          "INSERT INTO Surveys (id, name, userid, creatorid, postid, resultid, createdat, [timestamp]) " +
+            "VALUES (@id, @name, @user, @user, @post, @result, @at, @at)",
+        );
+      await blobs
+        .getContainerClient("surveyjson")
+        .getBlockBlobClient(surveyId)
+        .uploadData(Buffer.from(JSON.stringify({ title: "Nul" })));
+      await layouts.createIfNotExists();
+      await layouts.getBlockBlobClient(surveyId).uploadData(Buffer.from('{"a":"x\u0000"}'));
+      // Blob times are whole seconds: before the marks of the copy below.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      const report = await copyFromReplica(into, fixtures, { marginMs: 0 });
+      const { db } = into.database;
+      const project = await db
+        .selectFrom("projects")
+        .select("name")
+        .where("id", "=", projectId)
+        .executeTakeFirst();
+      expect(project?.name).toBe("Nul\uFFFDTeam");
+      const survey = await db
+        .selectFrom("surveys")
+        .select("name")
+        .where("id", "=", surveyId)
+        .executeTakeFirst();
+      expect(survey?.name).toBe("Nul\uFFFDSurvey");
+      const person = await db
+        .selectFrom("users")
+        .select("display_name")
+        .where("id", "=", userId)
+        .executeTakeFirst();
+      expect(person?.display_name).toBe("Nul\uFFFDPerson");
+      const layout = await db
+        .selectFrom("survey_layouts")
+        .select("text")
+        .where("survey_id", "=", surveyId)
+        .executeTakeFirst();
+      expect(layout?.text).toBe('{"a":"x\uFFFD"}');
+      const notes = (report.toJSON() as { notes: { kind: string; ids: unknown }[] }).notes.filter(
+        (note) => note.kind === "nul_replaced",
+      );
+      expect(notes).toEqual(
+        expect.arrayContaining([
+          { kind: "nul_replaced", ids: { projectId } },
+          { kind: "nul_replaced", ids: { surveyId } },
+          { kind: "nul_replaced", ids: { userId } },
+          { kind: "nul_replaced", ids: { surveyId, kind: "summary" } },
+        ]),
+      );
+
+      const { ok, json } = await verify({ into });
+      expect(json.differences).toEqual([]);
+      expect(ok).toBe(true);
+    } finally {
+      await into.close();
+      await layouts.deleteBlob(surveyId).catch(() => undefined);
+      await blobs
+        .getContainerClient("surveyjson")
+        .deleteBlob(surveyId)
+        .catch(() => undefined);
+      await pool
+        .request()
+        .input("survey", sql.UniqueIdentifier, surveyId)
+        .input("project", sql.UniqueIdentifier, projectId)
+        .input("user", sql.UniqueIdentifier, userId)
+        .query(
+          "DELETE FROM Surveys WHERE id = @survey; " +
+            "DELETE FROM OrganizationUsers WHERE organizationid = @project; " +
+            "DELETE FROM Organizations WHERE id = @project; " +
+            "DELETE FROM Users WHERE id = @user",
+        );
+      await pool.close();
+    }
+  }, 180_000);
+
   it("is green right after copy, every check run", async () => {
     const { ok, json } = await verify();
     expect(json.differences).toEqual([]);

@@ -173,6 +173,21 @@ describe("mapMarker", () => {
       ],
     });
   });
+
+  it("replaces a NUL in the client id by U+FFFD, as the response's own client id, reported by the survey only", () => {
+    const report = createReport();
+    const rec = mapMarker(S, { clientId: "c\u0000@x.io", ispartialcompleted: false }, report);
+    expect(rec.clientId).toBe("c\uFFFD@x.io");
+    const response = mapResponse(
+      S,
+      entity('{"a":1}', { clientid: "c\u0000@x.io" }),
+      createReport(),
+    );
+    expect(response?.response.clientId).toBe(rec.clientId);
+    expect(report.toJSON()).toMatchObject({
+      notes: [{ kind: "nul_replaced", ids: { surveyId: S.toLowerCase() } }],
+    });
+  });
 });
 
 describe("mapHistory", () => {

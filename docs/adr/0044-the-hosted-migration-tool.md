@@ -220,6 +220,19 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
 
+## Changed 2026-12-21
+
+The first full copy stopped at the projects: a project name held a U+0000, which PostgreSQL text refuses (the sample
+had none). The JSON rule above now covers plain text too.
+
+- **A U+0000 in a plain text** the copy writes becomes U+FFFD on both dialects, reported by id (`nul_replaced`): a
+  project's name, a survey's name, a person's email and display name, a completion marker's client id (as the response's
+  own client id already was) and a survey's results layout. The email's conflict check compares the replaced email.
+- **`verify` expects the replaced text** for these, and `reconcile` compares marker client ids replaced, so a replaced
+  value is neither a difference nor a stale marker.
+- Event payloads and deletion copies are written as JSON text, which escapes a U+0000, so they need nothing. A legacy
+  file name cannot hold one: the file-name rule refuses it.
+
 ## Changed 2026-12-11
 
 Decided after the test migration: the responses of the largest survey are not migrated; the survey itself

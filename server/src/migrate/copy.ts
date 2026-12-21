@@ -15,7 +15,7 @@ import { mapPeople } from "./map/people.js";
 import { createReport, phaseTimer, type Report } from "./map/report.js";
 import { HISTORY_KEEP, mapDeleted, mapHistory, mapMarker, mapResponse } from "./map/results.js";
 import { mapSurvey } from "./map/surveys.js";
-import { mapView } from "./map/views.js";
+import { mapLayout, mapView } from "./map/views.js";
 import { takeMarks } from "./marks.js";
 import { collectNamed } from "./named.js";
 import { inParallel } from "./parallel.js";
@@ -357,7 +357,7 @@ export function createSurveyCopier(
     const layouts: LayoutRec[] = [];
     for (const kind of LAYOUT_KINDS) {
       const text = kind === "columns" ? read.columns : await source.layoutText(surveyId, kind);
-      if (text !== null) layouts.push({ surveyId, kind, text });
+      if (text !== null) layouts.push(mapLayout(surveyId, kind, text, report));
     }
     await target.upsertLayouts(layouts);
     // A layout the source no longer has goes from the target too.

@@ -64,6 +64,7 @@ import {
   sameJson,
   sameNames,
   storedJson,
+  storedText,
 } from "./compare.js";
 import { CHECKPOINT, eventRec, PERMISSIONS, type SurveyCheckpoint } from "./copy.js";
 import { inParallel } from "./parallel.js";
@@ -696,7 +697,7 @@ export async function runVerify(
         surveyId,
         "completion_markers",
         mapAsync(source.markers(surveyId), (marker) => ({
-          key: marker.clientId,
+          key: storedText(marker.clientId),
           late: after("tables", marker.timestamp),
         })),
         { excused: clients, changed: allDeletedLate },
@@ -1003,11 +1004,11 @@ export async function runVerify(
 
     for (const kind of LAYOUT_KINDS) {
       const text = kind === "columns" ? texts.columns : await source.layoutText(surveyId, kind);
-      const storedText = await targetProviders.views.getLayout(surveyId, kind);
+      const storedLayout = await targetProviders.views.getLayout(surveyId, kind);
       judge(
         "layouts",
         { surveyId, kind },
-        checksum(text === "" ? null : text) === checksum(storedText),
+        checksum(text === "" ? null : storedText(text)) === checksum(storedLayout),
         layoutsAfterMarks.has(surveyId) || layoutsGone.has(`${surveyId}/${kind}`),
       );
     }
@@ -1280,7 +1281,7 @@ export async function runVerify(
       judge(
         "deep_layouts",
         { surveyId, kind },
-        checksum(mine) === checksum(theirs),
+        checksum(storedText(mine)) === checksum(theirs),
         layoutsAfterMarks.has(surveyId) || layoutsGone.has(`${surveyId}/${kind}`),
       );
     }

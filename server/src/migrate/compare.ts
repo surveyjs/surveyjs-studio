@@ -14,7 +14,9 @@ import type {
 } from "../domain/types.js";
 import { createReport } from "./map/report.js";
 import { mapHistory } from "./map/results.js";
-import { withoutNul } from "./map/text.js";
+import { storedText, withoutNul } from "./map/text.js";
+
+export { storedText };
 import type { HistoryRec, KeyRec, MemberRec, PersonRec } from "./records.js";
 
 /** JSON with every object's keys sorted, at any depth (array order kept). */
@@ -46,11 +48,13 @@ export const storedJson = <T>(value: T): T => withoutNul(value, {}, createReport
 
 /**
  * The survey record the target should hold: the source provider's record with the mapper's
- * decisions (`mapped`, from `mapSurvey`): the owner (a survey of a missing or member-less project
- * moves to its creator), the creator, and public results (off when a hiding setting is unreadable).
+ * decisions (`mapped`, from `mapSurvey`): the name as stored (U+0000 as U+FFFD), the owner (a survey
+ * of a missing or member-less project moves to its creator), the creator, and public results (off
+ * when a hiding setting is unreadable).
  */
 export const expectedRecord = (read: SurveyRecord, mapped: SurveyRecord): SurveyRecord => ({
   ...read,
+  name: mapped.name,
   owner: mapped.owner,
   creatorId: mapped.creatorId,
   settings: { ...read.settings, publicResults: mapped.settings.publicResults },
@@ -115,12 +119,16 @@ export const expectedKey = (
 ): { lastFour: string; revoked: boolean } | null =>
   key ? { lastFour: key.lastFour, revoked: false } : null;
 
-/** The project the target should read: one membership per (project, user), as the mapper merges. */
+/**
+ * The project the target should read: the name as stored (U+0000 as U+FFFD), one membership per
+ * (project, user), as the mapper merges.
+ */
 export const expectedProject = (
   read: ProjectRecord,
   members: readonly MemberRec[],
 ): ProjectRecord => ({
   ...read,
+  name: storedText(read.name),
   memberCount: members.length,
 });
 

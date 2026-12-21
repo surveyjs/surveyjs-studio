@@ -11,7 +11,7 @@ import type { LegacySurveyRow } from "../../providers/azure-legacy/rows.js";
 import { answerNamesOf } from "../../results/definition.js";
 import type { SurveyRec } from "../records.js";
 import type { Report } from "./report.js";
-import { withoutBom, withoutNul } from "./text.js";
+import { textWithoutNul, withoutBom, withoutNul } from "./text.js";
 
 /**
  * A survey row with its definition, permissions and column layout texts (null: no such blob).
@@ -113,6 +113,7 @@ export function mapSurvey(
   return {
     record: {
       ...record,
+      name: textWithoutNul(record.name, ids, report),
       owner,
       creatorId,
       settings: { ...record.settings, publicResults },

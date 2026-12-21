@@ -43,6 +43,24 @@ export function withoutNul<T>(value: T, ids: Record<string, string>, report: Rep
   return result;
 }
 
+/** A plain text as the copy stores it: every U+0000 as U+FFFD (PostgreSQL text holds none). */
+export function storedText(text: string): string;
+export function storedText(text: string | null): string | null;
+export function storedText(text: string | null): string | null {
+  return text === null ? null : text.replaceAll(NUL, REPLACEMENT);
+}
+
+/**
+ * A plain text from the source (a name, an email, a client id, a layout) with every U+0000
+ * replaced by U+FFFD, as `withoutNul` does inside JSON; reports `nul_replaced` by `ids` once when
+ * it replaced any.
+ */
+export function textWithoutNul(text: string, ids: Record<string, string>, report: Report): string {
+  if (!text.includes(NUL)) return text;
+  report.note("nul_replaced", ids);
+  return storedText(text);
+}
+
 /**
  * The JSON object in `text` after the BOM, read as the old service read it (strict JSON, else its
  * reader's lenient syntax); null when neither reads it or it is not an object.
