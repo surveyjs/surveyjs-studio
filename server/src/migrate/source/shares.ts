@@ -8,6 +8,7 @@ import {
   type LegacyShareReader,
 } from "../../providers/azure-legacy/legacy-shares.js";
 import { legacyStorageOptions } from "../../legacy/storage-options.js";
+import { itemsOfPages, listingRetry, type ListingRetryOptions } from "./listing.js";
 
 /** A share reader that can also name a share's files (the stub of the tests can). */
 export type ListingShareReader = LegacyShareReader & {
@@ -29,6 +30,7 @@ export function openShareSource(
   legacy: Pick<LegacyConfig, "surveysStorageConnectionString" | "resultsStorageConnectionString">,
   shares?: ListingShareReader | null,
   warn: (message: string) => void = () => undefined,
+  options: ListingRetryOptions = {},
 ): ShareSource {
   const reader: LegacyShareReader | null =
     shares === undefined
@@ -61,9 +63,21 @@ export function openShareSource(
           connectionString,
           legacyStorageOptions(connectionString),
         ).getShareClient(share).rootDirectoryClient;
-        for await (const item of root.listFilesAndDirectories()) {
-          if (item.kind === "file") yield item.name;
-        }
+        // Page by page: a page whose answer could not be read is read again (`itemsOfPages`).
+        yield* itemsOfPages(
+          async (continuationToken) => {
+            const answer = await root
+              .listFilesAndDirectories()
+              .byPage(continuationToken === undefined ? {} : { continuationToken })
+              .next();
+            return answer.done === true ? undefined : answer.value;
+          },
+          (page) => ({
+            items: page.segment.fileItems.map((file) => file.name),
+            next: page.continuationToken,
+          }),
+          listingRetry("legacy file list", options),
+        );
       } catch (error) {
         if (statusOf(error) === 404) return;
         throw new LegacyStoreError("legacy file list", error);

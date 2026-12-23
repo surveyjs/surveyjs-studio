@@ -220,6 +220,20 @@ The time zone and clock questions are settled (see "Changed 2026-11-26", delta a
 - Migration `0012` adds `migration_state`; nothing else in the schema changes.
 - Open: the two inputs of point 11.
 
+## Changed 2026-12-23
+
+The pre-copy's full `verify` stopped twice with "Legacy store history list failed (PARSE_ERROR)", once in its people
+phase and once later, after that phase had listed every survey's history without one. The copy had listed them all
+too. So a listing answer of the old storage now and then cannot be read: the storage client retries one cut off
+before its end, but ends the listing at any other answer it cannot parse.
+
+- **Listings page by page:** the tool reads every listing of the old storage (blobs and file shares) a page at a time,
+  and asks again for a page whose answer could not be read (`PARSE_ERROR`), from the page's own continuation token,
+  so no item is given twice. It waits as the patient reads do (2 seconds doubling to a minute, 10 tries), then fails
+  as before.
+- **Seen, not silent:** each page read again is a `listing_retried` note by the operation (`history list`, …) and a
+  warning line while the run goes on.
+
 ## Changed 2026-12-21
 
 The first full copy stopped at the projects: a project name held a U+0000, which PostgreSQL text refuses (the sample

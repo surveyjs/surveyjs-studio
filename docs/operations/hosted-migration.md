@@ -314,6 +314,7 @@ is corrected and a `delta` or `copy --full` runs again.
 | `person_held_elsewhere`                                           | `verify`: a named person the copy could not write, because another account holds the email or the surveyjs.io sign-in                                                                                    |
 | `person_used`                                                     | `verify`: a profile somebody has used since the copy; only what the migration owns (id, email, name, block flag, sign-in) is read                                                                        |
 | `private_questions_superset`                                      | `verify`: the stored private questions keep a name that only responses deleted since used. Safe: nothing is more public                                                                                  |
+| `listing_retried`                                                 | A page of a listing of the old storage came back unreadable and was asked for again (the run goes on); by operation. Many in one run: ask the SurveyJS team about the storage                            |
 | `deleted_copy_undated`                                            | A deletion copy holds no deletion time: it is kept, deleted at the time the old storage stamped it                                                                                                       |
 
 ## Reading a `verify`
