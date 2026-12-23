@@ -29,6 +29,16 @@ const MAX_RETRY_DELAY_MS = 60_000;
 const TABLE_RETRIES = 9;
 const STORAGE_TRIES = 10;
 
+/**
+ * The waits before reading a listing page again whose answer the client could not read (it
+ * retries only a cut-off one itself): as its own retries, doubling from 2 seconds up to a minute,
+ * `STORAGE_TRIES` tries in all.
+ */
+export const LISTING_RETRY_DELAYS_MS: readonly number[] = Array.from(
+  { length: STORAGE_TRIES - 1 },
+  (_, tried) => Math.min(RETRY_DELAY_MS * 2 ** tried, MAX_RETRY_DELAY_MS),
+);
+
 /** A lookup that tries again, after each of `delays`, while the failure is temporary. */
 export function retryingLookup(
   lookup: LookupFunction = dnsLookup as LookupFunction,

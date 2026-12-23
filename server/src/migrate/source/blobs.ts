@@ -9,6 +9,7 @@ import {
 import { historyOrder } from "../../providers/ordering.js";
 import { dateHeader } from "./tables.js";
 import { legacyStorageOptions } from "../../legacy/storage-options.js";
+import { itemsOfPages, listingRetry, type ListingRetryOptions } from "./listing.js";
 
 /** The legacy blob containers of the surveys account, read only. */
 export interface BlobSource {
@@ -95,7 +96,10 @@ export const CONTAINERS_EVERY_SOURCE_HOLDS: readonly string[] = [
   ...Object.values(LAYOUT_CONTAINERS_BY_KIND),
 ];
 
-export function openBlobSource(connectionString: string): BlobSource {
+export function openBlobSource(
+  connectionString: string,
+  options: ListingRetryOptions = {},
+): BlobSource {
   let service: BlobServiceClient;
   try {
     service = BlobServiceClient.fromConnectionString(
@@ -174,15 +178,27 @@ export function openBlobSource(connectionString: string): BlobSource {
   }
 
   /**
-   * Every blob of a container with the given options. A missing container is empty only when the
-   * source may lack it (`MADE_ON_FIRST_USE`); any other is an error.
+   * Every blob of a container with the given options, page by page (a page whose answer could not
+   * be read is read again: `itemsOfPages`). A missing container is empty only when the source may
+   * lack it (`MADE_ON_FIRST_USE`); any other is an error.
    */
   async function* blobsOf(operation: string, from: string, prefix?: string) {
-    try {
-      yield* container(from).listBlobsFlat({
+    const listing = () =>
+      container(from).listBlobsFlat({
         includeMetadata: true,
         ...(prefix !== undefined && { prefix }),
       });
+    try {
+      yield* itemsOfPages(
+        async (continuationToken) => {
+          const answer = await listing()
+            .byPage(continuationToken === undefined ? {} : { continuationToken })
+            .next();
+          return answer.done === true ? undefined : answer.value;
+        },
+        (page) => ({ items: page.segment.blobItems, next: page.continuationToken }),
+        listingRetry(operation, options),
+      );
     } catch (error) {
       if (statusOf(error) === 404 && MADE_ON_FIRST_USE.has(from)) return;
       throw new LegacyStoreError(operation, error);

@@ -17,15 +17,24 @@ vi.mock("mssql", () => {
 
 // The storage SDKs, faked. Tables list the entities `tables` holds under their name; a name in
 // `missing` answers 404 (as a table, container or share that does not exist); `refused` 403.
-const { tables, blobLists, missing, refused } = vi.hoisted(() => ({
+// A name in `garbled` answers that many listing pages that cannot be read (PARSE_ERROR) first.
+const { tables, blobLists, missing, refused, garbled } = vi.hoisted(() => ({
   tables: new Map<string, Record<string, unknown>[]>(),
   blobLists: new Map<string, Record<string, unknown>[]>(),
   missing: new Set<string>(),
   refused: new Set<string>(),
+  garbled: new Map<string, number>(),
 }));
 const answerFor = (name: string) => {
   if (missing.has(name)) throw Object.assign(new Error("not found"), { statusCode: 404 });
   if (refused.has(name)) throw Object.assign(new Error("refused"), { statusCode: 403 });
+  const left = garbled.get(name) ?? 0;
+  if (left > 0) {
+    garbled.set(name, left - 1);
+    throw Object.assign(new Error('Error "Error: Invalid character" occurred while parsing'), {
+      code: "PARSE_ERROR",
+    });
+  }
 };
 vi.mock("@azure/data-tables", async (importOriginal) => {
   const real = await importOriginal<typeof import("@azure/data-tables")>();
@@ -64,11 +73,35 @@ vi.mock("@azure/storage-blob", async (importOriginal) => {
             answerFor(name);
             return { date: new Date() };
           },
-          listBlobsFlat: () =>
-            (async function* () {
-              answerFor(name);
-              yield* blobLists.get(name) ?? [];
-            })(),
+          // Pages of two blobs; the continuation token is the next page's index. Also listed
+          // item by item, as the SDK allows.
+          listBlobsFlat: () => {
+            const byPage = ({ continuationToken }: { continuationToken?: string } = {}) =>
+              (async function* () {
+                answerFor(name);
+                const all = blobLists.get(name) ?? [];
+                const at = Number(continuationToken ?? 0);
+                const next = at * 2 + 2 < all.length ? String(at + 1) : "";
+                yield {
+                  segment: { blobItems: all.slice(at * 2, at * 2 + 2) },
+                  continuationToken: next,
+                };
+              })();
+            return {
+              byPage,
+              async *[Symbol.asyncIterator]() {
+                let token: string | undefined;
+                do {
+                  for await (const page of byPage(
+                    token === undefined ? {} : { continuationToken: token },
+                  )) {
+                    yield* page.segment.blobItems;
+                    token = page.continuationToken || undefined;
+                  }
+                } while (token !== undefined);
+              },
+            };
+          },
           getBlobClient: () => ({
             getProperties: async () => {
               throw Object.assign(new Error("not found"), { statusCode: 404 });
@@ -124,6 +157,7 @@ beforeEach(() => {
   blobLists.clear();
   missing.clear();
   refused.clear();
+  garbled.clear();
 });
 
 async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
@@ -449,5 +483,57 @@ describe("opening a source: every store the tool reads is checked first", () => 
     expect(await shares.shareFile("surveyfiles", "logo.png")).toBeNull();
     expect(warnings.join("\n")).toContain("LEGACY_SURVEYS_STORAGE_CONNECTION_STRING");
     expect(warnings.join("\n")).not.toContain("sig=abc");
+  });
+});
+
+describe("a listing answer that cannot be read", () => {
+  const SURVEY = "22222222-0000-4000-8000-a00000000001";
+  const history = (n: number) => ({
+    name: `${SURVEY}/44444444-0000-4000-8000-00000000000${n}`,
+    properties: { lastModified: new Date(`2020-01-0${n}T00:00:00.000Z`) },
+    metadata: {},
+  });
+
+  it("is read again, every blob given once, and each new try told by its operation", async () => {
+    blobLists.set("surveyjsonhistory", [history(1), history(2), history(3)]);
+    garbled.set("surveyjsonhistory", 2);
+    const retried: string[] = [];
+    const source = openBlobSource("UseDevelopmentStorage=true", {
+      onListingRetry: (operation) => retried.push(operation),
+      listingWait: async () => {},
+    });
+    const entries = await source.historyEntries(SURVEY);
+    expect(entries.map((entry) => entry.at).sort()).toEqual([
+      "2020-01-01T00:00:00.000Z",
+      "2020-01-02T00:00:00.000Z",
+      "2020-01-03T00:00:00.000Z",
+    ]);
+    expect(retried).toEqual(["history list", "history list"]);
+  });
+
+  it("ends the run as a LegacyStoreError naming the operation once the tries are spent", async () => {
+    blobLists.set("surveyjsonhistory", [history(1)]);
+    garbled.set("surveyjsonhistory", 1000);
+    const source = openBlobSource("UseDevelopmentStorage=true", { listingWait: async () => {} });
+    const error = await source.historyEntries(SURVEY).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LegacyStoreError);
+    expect((error as Error).message).toBe("Legacy store history list failed (PARSE_ERROR)");
+    expect(garbled.get("surveyjsonhistory")).toBe(1000 - 10);
+  });
+
+  it("is read again in a share listing too", async () => {
+    garbled.set("share:surveyfiles", 1);
+    const retried: string[] = [];
+    const source = openShareSource(
+      {
+        surveysStorageConnectionString: "AccountName=a;AccountKey=a2V5;FileEndpoint=https://a/",
+        resultsStorageConnectionString: "AccountName=b;AccountKey=a2V5;FileEndpoint=https://b/",
+      },
+      undefined,
+      undefined,
+      { onListingRetry: (operation) => retried.push(operation), listingWait: async () => {} },
+    );
+    expect(await collect(source.shareFiles("surveyfiles"))).toEqual([]);
+    expect(retried).toEqual(["legacy file list"]);
   });
 });

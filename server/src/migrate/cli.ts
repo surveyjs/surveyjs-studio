@@ -654,6 +654,11 @@ async function runCommand(
           const reading = openLegacySource(l, {
             shares: deps.shares,
             warn: (message) => io.err(`warning: ${message}\n`),
+            // A listing page whose answer could not be read, read again: noted, and told now.
+            onListingRetry: (operation) => {
+              report.note("listing_retried", { operation });
+              io.err(`warning: ${operation}: a page could not be read, reading it again\n`);
+            },
           });
           try {
             await probeResultsAccount(reading);
